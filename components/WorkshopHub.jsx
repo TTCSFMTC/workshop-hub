@@ -563,6 +563,8 @@ function defaultDaysForJobType(jt, brands) {
   const name = (jt.name || "").toLowerCase();
   if ((brandName === "Landrover" || brandName === "Jaguar" || brandName === "JLR") && name.includes("timing chain")) return 3;
   if (brandName === "Ford" && name.includes("wet belt") && (name.includes("transit") || name.includes("ranger"))) return 3;
+  // Every Ford EcoBoost job (wet belt, chain, oil pump) is 3 working days — there is no 2-day EcoBoost.
+  if (brandName === "Ford" && name.includes("ecoboost")) return 3;
   if (brandName === "Ford" && name.includes("wet belt")) return 2;
   if (brandName === "Nissan") return 2;
   if (brandName === "Peugeot" && (name.includes("pure tech") || name.includes("wetbelt") || name.includes("wet belt"))) return 2;
