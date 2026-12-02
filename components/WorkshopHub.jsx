@@ -905,7 +905,21 @@ export default function WorkshopHub() {
     return localStorage.getItem("wb-parts-forecast-shown-date");
   });
   const [showForecastAlert, setShowForecastAlert] = useState(false);
-  // The daily "parts needed for booked-in jobs" pop-up is switched off too (same reason).
+  // The one stock pop-up that's left: on the last working day before a job comes
+  // in (Friday for a Monday job), flag any booking whose parts still haven't been
+  // ticked "Parts arrived" on the calendar's New customers in view. Shown once a
+  // day; ticking the last one clears it.
+  const partsNotInTomorrow = useMemo(() => {
+    const today = todayISO();
+    const dow = new Date(`${today}T00:00:00`).getDay();
+    if (dow === 0 || dow === 6) return [];
+    let next = addDaysISO(today, 1);
+    while ([0, 6].includes(new Date(`${next}T00:00:00`).getDay())) next = addDaysISO(next, 1);
+    return bookings.filter((b) => b.date === next && !b.provisional && !b.partsArrived && !b.completed && !b.noShow && !b.customerCancelled);
+  }, [bookings]);
+  useEffect(() => {
+    if (partsNotInTomorrow.length > 0 && forecastShownDate !== todayISO()) setShowForecastAlert(true);
+  }, [partsNotInTomorrow.map((b) => b.id).join(","), forecastShownDate]);
   const dismissForecastAlert = () => {
     const today = todayISO();
     localStorage.setItem("wb-parts-forecast-shown-date", today);
@@ -1755,7 +1769,7 @@ export default function WorkshopHub() {
           auditLog={auditLog} addAuditLog={addAuditLog}
           pendingReorder={pendingReorder} showReorderAlert={showReorderAlert}
           setShowReorderAlert={setShowReorderAlert} setDismissedReorderIds={setDismissedReorderIds}
-          partsForecastShortfalls={partsForecastShortfalls} showForecastAlert={showForecastAlert} dismissForecastAlert={dismissForecastAlert}
+          partsNotInTomorrow={partsNotInTomorrow} showForecastAlert={showForecastAlert} dismissForecastAlert={dismissForecastAlert}
           jobCards={jobCards} jobApprovals={jobApprovals} updateJobApproval={updateJobApproval} removeJobApproval={removeJobApproval}
           suppliers={suppliers} addSupplier={addSupplierFn} updateSupplierField={updateSupplierFn} removeSupplier={removeSupplierFn}
           supplierInvoices={supplierInvoices} updateSupplierInvoiceField={updateSupplierInvoiceFn} removeSupplierInvoice={removeSupplierInvoiceFn}
@@ -1782,7 +1796,7 @@ function OfficeMode({
   priceHistory, recordPrice, pendingReorder, showReorderAlert, setShowReorderAlert, setDismissedReorderIds,
   updatePriceHistorySupplier, updateStockBatchSupplier,
   auditLog, addAuditLog,
-  partsForecastShortfalls, showForecastAlert, dismissForecastAlert,
+  partsNotInTomorrow, showForecastAlert, dismissForecastAlert,
   jobCards, jobApprovals, updateJobApproval, removeJobApproval,
   brands, addBrand, removeBrand, renameBrand, updateJobTypeBrand, removeJobType, updateJobTypeStandardPrice, updateJobTypePublicBookable, updateJobTypeInvoiceDescription,
   holidays, addHoliday, removeHoliday, setHolidayPaid, sickness, addSickness, removeSickness, lateness, addLateness, removeLateness, staffStartDates, setStaffStartDate,
@@ -2207,6 +2221,13 @@ function OfficeMode({
       {printVehicles && <WorkshopVehiclesPrintout rows={workshopVehicleRows(bookings, jobTypes)} />}
       {printOutstandingParts && <OutstandingPartsPrintout rows={outstandingPartsRows(stockBatches, parts)} />}
       {printWagesMonth && <WagesStatementPrintout month={printWagesMonth} bookings={bookings} bonusRates={bonusRates} staffWages={staffWages} jobTypes={jobTypes} />}
+      {showForecastAlert && partsNotInTomorrow.length > 0 && (
+        <PartsNotInModal
+          rows={partsNotInTomorrow} jobTypes={jobTypes} updateBooking={updateBooking}
+          onOpenBooking={(b) => { dismissForecastAlert(); openBookingOnCalendar({ date: b.date }); }}
+          onClose={dismissForecastAlert}
+        />
+      )}
     </div>
   );
 }
@@ -3099,6 +3120,49 @@ function PartsArrivedControl({ booking, updateBooking, addBookingExtraCost, remo
           <Plus size={12} /> Part
         </button>
       )}
+    </div>
+  );
+}
+
+// The only stock pop-up still in use: the day before a job comes in (the last
+// working day before it), lists the bookings whose parts haven't been ticked
+// "Parts arrived" yet, so someone chases LEC. Ticking one here marks it in.
+function PartsNotInModal({ rows, jobTypes, updateBooking, onOpenBooking, onClose }) {
+  const jtName = (id) => jobTypes.find((j) => j.id === id)?.name || "Job not set";
+  return (
+    <div className="wb-modal-backdrop" onClick={onClose}>
+      <div className="wb-modal" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+        <div style={{ padding: 16, borderBottom: "1px solid var(--line)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div style={{ fontWeight: 700, fontSize: 15, display: "flex", alignItems: "center", gap: 8, color: "var(--red)" }}>
+            <AlertTriangle size={16} /> Parts not in for {fmtDate(rows[0].date)}
+          </div>
+          <button onClick={onClose} style={{ background: "none", border: "none", color: "var(--muted)", cursor: "pointer" }}><X size={16} /></button>
+        </div>
+        <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ fontSize: 12, color: "var(--muted)" }}>
+            These cars come in on {fmtDate(rows[0].date)} and their parts haven't been ticked as arrived. Tick one when it lands.
+          </div>
+          {rows.map((b) => (
+            <div key={b.id} className="wb-panel" style={{ padding: 12 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <div style={{ fontWeight: 700, fontSize: 13 }}>{b.customerName || "Unnamed"}</div>
+                <strong className="wh-mono" style={{ fontSize: 12 }}>{b.reg || "No reg"}</strong>
+              </div>
+              <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>{[b.vehicleModel, jtName(b.jobTypeId)].filter(Boolean).join(" · ")}</div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8, gap: 8, flexWrap: "wrap" }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700, cursor: "pointer" }}>
+                  <input type="checkbox" checked={false} onChange={() => updateBooking(b.id, { partsArrived: true })} style={{ width: 16, height: 16, accentColor: "#3db86a" }} />
+                  Parts have arrived
+                </label>
+                <button className="wb-btn-ghost" onClick={() => onOpenBooking(b)}>Open on Calendar</button>
+              </div>
+            </div>
+          ))}
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <button className="wb-btn" onClick={onClose}>Got it</button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
