@@ -351,16 +351,25 @@ Sort code: ${BANK_DETAILS.sortCode}
 Account number: ${BANK_DETAILS.accountNumber}`;
 }
 
+// Ford EcoBoost jobs (wet belt, timing chain, oil pump): the car doesn't warn about
+// the coolant straight away — it can take a couple of days of driving to alert the
+// owner that it needs topping up with water. Every other job gets the usual
+// settling-in wording.
+const isEcoBoostBooking = (b, jobTypes) => [b.jobTypeId, ...(b.extraJobTypeIds || [])].filter(Boolean).some((id) => /ecoboost/i.test((jobTypes || []).find((j) => j.id === id)?.name || ""));
+const SETTLING_IN_STANDARD = "After major repairs it's common to see a brief settling-in period — you might notice a coolant or engine management light as residual air works through the system. This is usually normal, but do let us know if you're ever concerned.";
+const SETTLING_IN_ECOBOOST = "On the Ford EcoBoost it can take a couple of days of driving for the car to alert you that the coolant needs topping up with water, as residual air works through the system. Keep an eye on the dash and the coolant level over the next few days and top it up if the warning comes on. This is usually normal, but do let us know if you're ever concerned.";
+const settlingInParagraph = (b, jobTypes) => (isEcoBoostBooking(b, jobTypes) ? SETTLING_IN_ECOBOOST : SETTLING_IN_STANDARD);
+
 // Sent the moment COMP is ticked — thanks the customer, flags that a brief
 // settling-in period (coolant/EML light as residual air clears) is normal
 // after major repairs, and asks for a review. Separate from the automated
 // 2-day/4-day follow-up nudges, which still run afterward for anyone who
 // doesn't respond to this one.
-function collectionThankYouMessage(b) {
+function collectionThankYouMessage(b, jobTypes) {
   const link = REVIEW_LINKS[b.business] || "";
   return `Thank you for choosing ${b.business}! We really appreciate the trust you've placed in us.
 
-After major repairs it's common to see a brief settling-in period — you might notice a coolant or engine management light as residual air works through the system. This is usually normal, but do let us know if you're ever concerned.
+${settlingInParagraph(b, jobTypes)}
 
 We'd recommend servicing every 12 months or 8,000 miles, whichever comes first.
 
@@ -371,7 +380,7 @@ Thanks again for your support!`;
 
 // Sent instead of the two separate messages when COMP is pressed on a job that
 // was never marked DONE — covers both the "completed" and the "thank you".
-function completedAndCollectedMessage(b) {
+function completedAndCollectedMessage(b, jobTypes) {
   const link = REVIEW_LINKS[b.business] || "";
   return `Great news ${firstName(b.customerName)}, your vehicle has been completed and collected — thank you for choosing ${b.business}! We really appreciate the trust you've placed in us.
 
@@ -381,7 +390,7 @@ Account name: Christopher Wilson T/A Warrington 4x4 (business account)
 Sort code: ${BANK_DETAILS.sortCode}
 Account number: ${BANK_DETAILS.accountNumber}
 
-After major repairs it's common to see a brief settling-in period — you might notice a coolant or engine management light as residual air works through the system. This is usually normal, but do let us know if you're ever concerned.
+${settlingInParagraph(b, jobTypes)}
 
 We'd recommend servicing every 12 months or 8,000 miles, whichever comes first.
 
@@ -2798,7 +2807,7 @@ function toggleWorkshopDone(booking, updateBooking) {
   updateBooking(booking.id, turningOn ? { workshopCompleted: true, workshopCompletedAt: Date.now() } : { workshopCompleted: false, workshopCompletedAt: null });
   if (turningOn && booking.phone) window.open(whatsappLink(booking.phone, workshopCompletedMessage(booking)), "_blank");
 }
-function toggleCollectedComplete(booking, updateBooking) {
+function toggleCollectedComplete(booking, updateBooking, jobTypes) {
   const turningOn = !booking.completed;
   // Completing straight from "not done" counts as DONE too (stock comes
   // off, it can be invoiced) and sends one joint WhatsApp covering both the
@@ -2806,10 +2815,10 @@ function toggleCollectedComplete(booking, updateBooking) {
   updateBooking(booking.id, turningOn
     ? { completed: true, completedAt: Date.now(), followupSent: false, ...(booking.workshopCompleted ? {} : { workshopCompleted: true, workshopCompletedAt: Date.now() }) }
     : { completed: false, completedAt: null });
-  if (turningOn && booking.phone) window.open(whatsappLink(booking.phone, booking.workshopCompleted ? collectionThankYouMessage(booking) : completedAndCollectedMessage(booking)), "_blank");
+  if (turningOn && booking.phone) window.open(whatsappLink(booking.phone, booking.workshopCompleted ? collectionThankYouMessage(booking, jobTypes) : completedAndCollectedMessage(booking, jobTypes)), "_blank");
 }
 
-function TrafficLightButtons({ booking, updateBooking, showCollected = true, onMarkArrived }) {
+function TrafficLightButtons({ booking, updateBooking, showCollected = true, onMarkArrived, jobTypes }) {
   return (
     <div style={{ display: "flex", gap: 8 }}>
       <TrafficLightButton
@@ -2831,7 +2840,7 @@ function TrafficLightButtons({ booking, updateBooking, showCollected = true, onM
         <TrafficLightButton
           on={booking.completed} color="var(--green)" textOn="#fff" label="COMP"
           title={booking.completed ? "Mark as not yet collected" : "Mark collected — counts in Profitability"}
-          onClick={() => toggleCollectedComplete(booking, updateBooking)}
+          onClick={() => toggleCollectedComplete(booking, updateBooking, jobTypes)}
         />
       )}
     </div>
@@ -3240,7 +3249,7 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
                       <Ban size={12} /> No-show
                     </div>
                   )}
-                  <TrafficLightButtons booking={b} updateBooking={updateBooking} onMarkArrived={setIntakeBooking} />
+                  <TrafficLightButtons booking={b} updateBooking={updateBooking} onMarkArrived={setIntakeBooking} jobTypes={jobTypes} />
                   {/* Left-aligned, directly under the name — not pushed to the far right edge of
                       the card, which was unreachable one-handed on the mobile/iPad layout. */}
                   {!minimised && (
@@ -3550,7 +3559,7 @@ function JobsTableTab({ bookings, jobTypes, parts, updateBooking, onOpenBooking,
   const [invoicingIds, setInvoicingIds] = useState(() => new Set());
   const completeAndInvoice = async (b) => {
     const turningOn = !b.completed;
-    toggleCollectedComplete(b, updateBooking);
+    toggleCollectedComplete(b, updateBooking, jobTypes);
     if (!turningOn || b.zohoInvoiceId || invoicingIds.has(b.id)) return;
     if (!(b.jobValue > 0)) { alert(`${b.customerName || "This job"} has no job value set, so no Zoho invoice was created. It's marked complete — set the price and use "Create Zoho invoice" on the booking.`); return; }
     setInvoicingIds((prev) => new Set(prev).add(b.id));
