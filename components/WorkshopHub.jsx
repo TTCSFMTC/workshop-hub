@@ -3152,12 +3152,21 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
                   return (
                     <div
                       key={b.id} className="wb-newin"
-                      style={b.workshopCompleted || b.completed ? { borderColor: "var(--red)", background: "rgba(226,87,76,0.10)" } : undefined}
+                      style={b.workshopCompleted || b.completed ? { borderColor: "var(--red)", background: "rgba(226,87,76,0.10)" } : b.partsArrived ? { borderColor: "var(--green)", background: "rgba(61,184,106,0.10)" } : undefined}
                       title={`${b.customerName || "Booking"} — ${b.vehicleModel || ""} ${b.reg || ""} — ${jtNameOf(b.jobTypeId)}${b.workshopCompleted || b.completed ? " — completed" : ""}`}
                     >
                       <strong>{b.customerName || "Booking"}</strong>
                       <span>{[b.reg, b.vehicleModel].filter(Boolean).join(" · ") || "car not recorded"}</span>
                       <span style={{ color: "var(--text)" }}>{jtNameOf(b.jobTypeId) || "Job not set"}{extra > 0 ? ` +${extra}` : ""} · {b.days || 1}d</span>
+                      {/* Tick when this car's parts have landed. Stops the click reaching the day cell underneath. */}
+                      <label
+                        onClick={(e) => e.stopPropagation()}
+                        style={{ display: "flex", alignItems: "center", gap: 5, marginTop: 3, fontSize: 11, fontWeight: 700, cursor: "pointer", color: b.partsArrived ? "var(--green)" : "var(--muted)" }}
+                        title="Tick when the parts for this job have arrived"
+                      >
+                        <input type="checkbox" checked={!!b.partsArrived} onChange={() => updateBooking(b.id, { partsArrived: !b.partsArrived })} style={{ width: 15, height: 15, cursor: "pointer", accentColor: "#3db86a" }} />
+                        Parts arrived
+                      </label>
                     </div>
                   );
                 })}
