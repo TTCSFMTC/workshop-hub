@@ -905,11 +905,7 @@ export default function WorkshopHub() {
     return localStorage.getItem("wb-parts-forecast-shown-date");
   });
   const [showForecastAlert, setShowForecastAlert] = useState(false);
-  useEffect(() => {
-    if (partsForecastShortfalls.length > 0 && forecastShownDate !== todayISO()) {
-      setShowForecastAlert(true);
-    }
-  }, [partsForecastShortfalls.map((s) => `${s.partId}:${s.date}`).join(","), forecastShownDate]);
+  // The daily "parts needed for booked-in jobs" pop-up is switched off too (same reason).
   const dismissForecastAlert = () => {
     const today = todayISO();
     localStorage.setItem("wb-parts-forecast-shown-date", today);
@@ -950,10 +946,9 @@ export default function WorkshopHub() {
     });
   }, [ready, lowStockItems.map((r) => r.id).join(",")]);
   const pendingReorder = lowStockItems.filter((r) => !dismissedReorderIds.has(r.id));
+  // The low-stock reorder pop-up is switched off — parts are ordered directly
+  // with LEC now, so the Stock tab (badge + list) is the only place it shows.
   const [showReorderAlert, setShowReorderAlert] = useState(false);
-  useEffect(() => {
-    if (pendingReorder.length > 0) setShowReorderAlert(true);
-  }, [lowStockItems.map((r) => r.id).join(",")]);
 
   // Booking a job no longer touches physical stock — parts are only taken
   // out of the FIFO batches once the job is actually marked workshop
@@ -2212,27 +2207,6 @@ function OfficeMode({
       {printVehicles && <WorkshopVehiclesPrintout rows={workshopVehicleRows(bookings, jobTypes)} />}
       {printOutstandingParts && <OutstandingPartsPrintout rows={outstandingPartsRows(stockBatches, parts)} />}
       {printWagesMonth && <WagesStatementPrintout month={printWagesMonth} bookings={bookings} bonusRates={bonusRates} staffWages={staffWages} jobTypes={jobTypes} />}
-      {showReorderAlert && pendingReorder.length > 0 && (
-        <ReorderAlertModal
-          items={pendingReorder}
-          priceHistory={priceHistory}
-          stockBatches={stockBatches}
-          orderStock={orderStock}
-          deliverStock={deliverStock}
-          onClose={() => setShowReorderAlert(false)}
-          onDismiss={() => {
-            setDismissedReorderIds((prev) => new Set([...prev, ...pendingReorder.map((r) => r.id)]));
-            setShowReorderAlert(false);
-          }}
-        />
-      )}
-      {showForecastAlert && partsForecastShortfalls.length > 0 && (
-        <PartsForecastModal
-          shortfalls={partsForecastShortfalls}
-          onOpenBooking={(s) => { dismissForecastAlert(); openBookingOnCalendar({ date: s.date }); }}
-          onClose={dismissForecastAlert}
-        />
-      )}
     </div>
   );
 }
@@ -3054,6 +3028,81 @@ function IntakeConfirmationModal({ booking, jobTypes, onClose, onConfirmed }) {
   );
 }
 
+// Parts tracking on a "New customers in" card. Tick when the parts land; a
+// parts cost box then appears for the figure off the invoice — saved to the
+// job's parts cost (the same figure the Profitability tab uses). The + under
+// the tick adds any additional parts (kept as the job's additional costs, so
+// they show in the job pricing too); the x beside one removes it.
+function PartsArrivedControl({ booking, updateBooking, addBookingExtraCost, removeBookingExtraCost }) {
+  const saved = booking.partsCostOverride;
+  const [cost, setCost] = useState(saved != null ? String(saved) : "");
+  const [adding, setAdding] = useState(false);
+  const [desc, setDesc] = useState("");
+  const [amt, setAmt] = useState("");
+  useEffect(() => { setCost(saved != null ? String(saved) : ""); }, [saved]);
+  const parsed = cost.trim() === "" ? null : parseFloat(cost);
+  const valid = parsed === null || (Number.isFinite(parsed) && parsed >= 0);
+  const dirty = valid && parsed !== (saved ?? null);
+  const addAmount = parseFloat(amt);
+  const canAdd = desc.trim() !== "" && Number.isFinite(addAmount) && addAmount > 0;
+  const submitAdd = () => {
+    if (!canAdd) return;
+    addBookingExtraCost(booking.id, desc.trim(), addAmount);
+    setDesc(""); setAmt(""); setAdding(false);
+  };
+  const small = { width: "100%", minWidth: 0, boxSizing: "border-box", fontSize: 11, padding: "3px 5px" };
+  const tiny = { padding: "3px 8px", fontSize: 11 };
+  return (
+    <div onClick={(e) => e.stopPropagation()} style={{ marginTop: 4, display: "flex", flexDirection: "column", gap: 4, whiteSpace: "normal" }}>
+      <label
+        style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11, fontWeight: 700, cursor: "pointer", color: booking.partsArrived ? "var(--green)" : "var(--muted)" }}
+        title="Tick when the parts for this job have arrived"
+      >
+        <input type="checkbox" checked={!!booking.partsArrived} onChange={() => updateBooking(booking.id, { partsArrived: !booking.partsArrived })} style={{ width: 15, height: 15, cursor: "pointer", accentColor: "#3db86a" }} />
+        Parts arrived
+      </label>
+      {booking.partsArrived && (
+        <div>
+          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            <div style={{ fontSize: 11, color: "var(--muted)", flexShrink: 0 }}>Parts cost £</div>
+            <input
+              type="number" step="0.01" min="0" className="wb-input" style={small} placeholder="from invoice"
+              value={cost} onChange={(e) => setCost(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && dirty) updateBooking(booking.id, { partsCostOverride: parsed }); }}
+            />
+            <button className="wb-btn" style={tiny} disabled={!dirty} onClick={() => updateBooking(booking.id, { partsCostOverride: parsed })}>Save</button>
+          </div>
+          {saved != null && !dirty && <div style={{ fontSize: 10, color: "var(--green)", marginTop: 2 }}>Saved to the job: £{saved.toFixed(2)}</div>}
+        </div>
+      )}
+      {(booking.extraCosts || []).map((c) => (
+        <div key={c.id} style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11, background: "var(--panel2)", borderRadius: 4, padding: "2px 5px" }}>
+          <div style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={c.description}>{c.description}</div>
+          <div className="wh-mono" style={{ flexShrink: 0 }}>£{c.amount.toFixed(2)}</div>
+          <X size={12} style={{ cursor: "pointer", color: "var(--muted)", flexShrink: 0 }} title="Remove this part" onClick={() => removeBookingExtraCost(booking.id, c.id)} />
+        </div>
+      ))}
+      {adding ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          <input className="wb-input" style={small} placeholder="Additional part" value={desc} onChange={(e) => setDesc(e.target.value)} autoFocus />
+          <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+            <input
+              type="number" step="0.01" min="0" className="wb-input" style={small} placeholder="£ cost" value={amt}
+              onChange={(e) => setAmt(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") submitAdd(); }}
+            />
+            <button className="wb-btn" style={tiny} disabled={!canAdd} onClick={submitAdd}>Add</button>
+            <button className="wb-btn-ghost" style={tiny} onClick={() => { setAdding(false); setDesc(""); setAmt(""); }}>Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <button className="wb-btn-ghost" style={{ ...tiny, alignSelf: "flex-start", display: "flex", alignItems: "center", gap: 3 }} onClick={() => setAdding(true)} title="Add an additional part">
+          <Plus size={12} /> Part
+        </button>
+      )}
+    </div>
+  );
+}
+
 function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSelectedDay, onNewBooking, onProvisionalBooking, onEditBooking, onPrintJob, jobTypes, parts, settings, removeBooking, updateBooking, addBookingExtraCost, removeBookingExtraCost, jobCards, jobApprovals, updateJobApproval, removeJobApproval, holidays, onOpenCancellations }) {
   const partsIndex = useMemo(() => Object.fromEntries(parts.map((p) => [p.id, p.name])), [parts]);
   const year = monthCursor.getFullYear(), month = monthCursor.getMonth();
@@ -3158,15 +3207,7 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
                       <strong>{b.customerName || "Booking"}</strong>
                       <span>{[b.reg, b.vehicleModel].filter(Boolean).join(" · ") || "car not recorded"}</span>
                       <span style={{ color: "var(--text)" }}>{jtNameOf(b.jobTypeId) || "Job not set"}{extra > 0 ? ` +${extra}` : ""} · {b.days || 1}d</span>
-                      {/* Tick when this car's parts have landed. Stops the click reaching the day cell underneath. */}
-                      <label
-                        onClick={(e) => e.stopPropagation()}
-                        style={{ display: "flex", alignItems: "center", gap: 5, marginTop: 3, fontSize: 11, fontWeight: 700, cursor: "pointer", color: b.partsArrived ? "var(--green)" : "var(--muted)" }}
-                        title="Tick when the parts for this job have arrived"
-                      >
-                        <input type="checkbox" checked={!!b.partsArrived} onChange={() => updateBooking(b.id, { partsArrived: !b.partsArrived })} style={{ width: 15, height: 15, cursor: "pointer", accentColor: "#3db86a" }} />
-                        Parts arrived
-                      </label>
+                      <PartsArrivedControl booking={b} updateBooking={updateBooking} addBookingExtraCost={addBookingExtraCost} removeBookingExtraCost={removeBookingExtraCost} />
                     </div>
                   );
                 })}
