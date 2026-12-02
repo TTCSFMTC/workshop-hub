@@ -3990,6 +3990,7 @@ async function sendBookingToZoho(booking, jobTypes, parts) {
 function JobCostBlock({ booking, jt, jobTypes, parts, settings, updateBooking, addBookingExtraCost, removeBookingExtraCost }) {
   const [open, setOpen] = useState(false);
   const [creatingInvoice, setCreatingInvoice] = useState(false);
+  const [resendingInvoice, setResendingInvoice] = useState(false);
   const needsQuote = booking.business === "Timing Chain Specialists" && typeof booking.distanceMiles === "number" && booking.distanceMiles > 150;
   const draftQuoteEmail = () => {
     const recipients = (settings.transportCompanies || []).map((c) => c.email).filter(Boolean).join(",");
@@ -4000,6 +4001,24 @@ function JobCostBlock({ booking, jt, jobTypes, parts, settings, updateBooking, a
   const messageTransport = () => {
     if (!settings.transportContactPhone) { alert(`Add a phone number for ${settings.transportContactName || "the transport contact"} in Settings first.`); return; }
     window.open(whatsappLink(settings.transportContactPhone, transportPriceRequestMessage(booking, settings.transportContactName)), "_blank");
+  };
+  // Re-emails the existing Zoho invoice (no edit, no new invoice). The address
+  // is asked for first, pre-filled from the booking, so a wrong one on file can
+  // be corrected before anything is sent.
+  const resendZohoInvoice = async () => {
+    const label = booking.zohoInvoiceNumber ? ` #${booking.zohoInvoiceNumber}` : "";
+    const to = window.prompt(`Resend invoice${label} by email to this address (edit it if it's wrong):`, String(booking.email || "").replace(/^mailto:/i, "").trim());
+    if (to === null) return;
+    if (!to.trim()) { alert("Enter an email address to send the invoice to."); return; }
+    setResendingInvoice(true);
+    try {
+      const res = await fetch("/api/office/zoho-invoice/resend", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ bookingId: booking.id, to: to.trim() }) });
+      const data = await res.json().catch(() => ({}));
+      alert(res.ok ? `Invoice${label} has been emailed to ${data.to}.` : (data.error || "The invoice couldn't be resent."));
+    } catch {
+      alert("The invoice couldn't be resent — check your connection and try again.");
+    }
+    setResendingInvoice(false);
   };
   const createZohoInvoice = async () => {
     setCreatingInvoice(true);
@@ -4113,9 +4132,14 @@ function JobCostBlock({ booking, jt, jobTypes, parts, settings, updateBooking, a
           )}
           {(booking.workshopCompleted || booking.paymentMethod === "Payment Assist") && (
             booking.zohoInvoiceId ? (
-              <a href={booking.zohoInvoiceUrl} target="_blank" rel="noopener noreferrer" className="wb-btn-ghost" style={{ textDecoration: "none", textAlign: "center", color: "var(--green)" }}>
-                <Check size={12} style={{ display: "inline", marginRight: 4 }} />Zoho invoice {booking.zohoInvoiceNumber ? `#${booking.zohoInvoiceNumber}` : ""} created
-              </a>
+              <>
+                <a href={booking.zohoInvoiceUrl} target="_blank" rel="noopener noreferrer" className="wb-btn-ghost" style={{ textDecoration: "none", textAlign: "center", color: "var(--green)" }}>
+                  <Check size={12} style={{ display: "inline", marginRight: 4 }} />Zoho invoice {booking.zohoInvoiceNumber ? `#${booking.zohoInvoiceNumber}` : ""} created
+                </a>
+                <button className="wb-btn-ghost" onClick={resendZohoInvoice} disabled={resendingInvoice}>
+                  {resendingInvoice ? "Sending…" : "Resend invoice email"}
+                </button>
+              </>
             ) : (
               <button className="wb-btn-ghost" onClick={createZohoInvoice} disabled={creatingInvoice || !booking.jobValue}>
                 {creatingInvoice ? "Creating…" : "Create Zoho invoice"}
