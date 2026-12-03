@@ -45,6 +45,8 @@ const REORDER_WEEKS = 1;
 // Engine oil takes 10 days from ordering to arrive, so it's flagged for reorder
 // when there's less than 10 days' cover left, not the usual 1 week.
 const OIL_LEAD_DAYS = 10;
+// Everything else Ingenium (kits, VVT pulleys, gaskets, filters) takes a week to arrive.
+const INGENIUM_LEAD_DAYS = (kind) => (kind === "oil" ? OIL_LEAD_DAYS : 7);
 const isEngineOilPart = (p) => /oil/i.test(p?.name || "") && /litre|ltr/i.test(p?.unit || "") && !/gear|filter|pump|seal|pick/i.test(p?.name || "");
 // The Ingenium stock tab only deals with these five kinds of part (the chain kit,
 // VVT pulley, cover gasket, oil filter and oil that every Ingenium chain job uses).
@@ -3232,7 +3234,8 @@ function IngeniumStockSummary({ rows, shortfallByPart }) {
   const kinds = Object.keys(INGENIUM_KIND_LABELS).map((kind) => {
     const list = rows.filter((r) => ingeniumStockKind(r) === kind);
     const sum = (k) => list.reduce((s, r) => s + (r[k] || 0), 0);
-    return { kind, label: INGENIUM_KIND_LABELS[kind], list, stock: sum("stock"), committed: sum("committed"), onOrder: sum("onOrder"), weekly: sum("weekly"), short: list.some((r) => shortfallByPart[r.id]) };
+    return { kind, label: INGENIUM_KIND_LABELS[kind], list, stock: sum("stock"), committed: sum("committed"), onOrder: sum("onOrder"), weekly: sum("weekly"), short: list.some((r) => shortfallByPart[r.id]), lead: INGENIUM_LEAD_DAYS(kind),
+      firstShort: list.map((r) => shortfallByPart[r.id]).filter(Boolean).sort((a, b) => (a.date < b.date ? -1 : 1))[0] };
   });
   const oil = kinds.find((k) => k.kind === "oil");
   const oilShort = oil.list.map((r) => shortfallByPart[r.id]).filter(Boolean).sort((a, b) => (a.date < b.date ? -1 : 1))[0];
@@ -3248,7 +3251,7 @@ function IngeniumStockSummary({ rows, shortfallByPart }) {
       <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
         <thead>
           <tr style={{ textAlign: "left", color: "var(--muted)", fontSize: 11 }}>
-            <th style={{ padding: "4px 6px" }}>Part type</th><th style={{ padding: "4px 6px" }}>In stock</th><th style={{ padding: "4px 6px" }}>Booked in</th><th style={{ padding: "4px 6px" }}>On order</th><th style={{ padding: "4px 6px" }}>Status</th>
+            <th style={{ padding: "4px 6px" }}>Part type</th><th style={{ padding: "4px 6px" }}>In stock</th><th style={{ padding: "4px 6px" }}>Booked in</th><th style={{ padding: "4px 6px" }}>On order</th><th style={{ padding: "4px 6px" }}>Arrives in</th><th style={{ padding: "4px 6px" }}>Status</th>
           </tr>
         </thead>
         <tbody>
@@ -3258,7 +3261,12 @@ function IngeniumStockSummary({ rows, shortfallByPart }) {
               <td className="wh-mono" style={{ padding: "6px", fontWeight: 700 }}>{fmt(k.kind, k.stock)}</td>
               <td className="wh-mono" style={{ padding: "6px" }}>{fmt(k.kind, k.committed)}</td>
               <td className="wh-mono" style={{ padding: "6px" }}>{fmt(k.kind, k.onOrder)}</td>
-              <td style={{ padding: "6px", fontWeight: 700, color: k.short ? "var(--red)" : "var(--green)" }}>{k.short ? "Short for booked jobs" : k.list.length === 0 ? "—" : "Covered"}</td>
+              <td style={{ padding: "6px" }}>{k.lead} days</td>
+              <td style={{ padding: "6px", fontWeight: 700, color: k.short ? "var(--red)" : "var(--green)" }}>
+                {k.short
+                  ? (addDaysISO(k.firstShort.date, -k.lead) <= todayISO() ? "Order now" : `Order by ${fmtDate(addDaysISO(k.firstShort.date, -k.lead))}`)
+                  : k.list.length === 0 ? "—" : "Covered"}
+              </td>
             </tr>
           ))}
         </tbody>
