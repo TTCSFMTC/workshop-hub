@@ -42,6 +42,22 @@ import { SupplierInvoicesTab } from "./SupplierInvoicesTab";
 // Shared constants & helpers
 // ============================================================
 const REORDER_WEEKS = 1;
+// Engine oil takes 10 days from ordering to arrive, so it's flagged for reorder
+// when there's less than 10 days' cover left, not the usual 1 week.
+const OIL_LEAD_DAYS = 10;
+const isEngineOilPart = (p) => /oil/i.test(p?.name || "") && /litre|ltr/i.test(p?.unit || "") && !/gear|filter|pump|seal|pick/i.test(p?.name || "");
+// The Ingenium stock tab only deals with these five kinds of part (the chain kit,
+// VVT pulley, cover gasket, oil filter and oil that every Ingenium chain job uses).
+function ingeniumStockKind(p) {
+  const n = p?.name || "";
+  if (isEngineOilPart(p)) return "oil";
+  if (/oil filter/i.test(n)) return "filter";
+  if (/cover gasket/i.test(n)) return "gasket";
+  if (/vvt|camshaft adjuster|pulley/i.test(n)) return "vvt";
+  if (/timing chain kit|chain kit/i.test(n)) return "kit";
+  return null;
+}
+const INGENIUM_KIND_LABELS = { kit: "Febi timing chain kits", vvt: "VVT pulleys (camshaft adjusters)", gasket: "Timing cover gaskets", filter: "Oil filters", oil: "Engine oil (0W-30), litres approx." };
 
 // Which thermostat housing a model takes — lets the booking form pick the
 // right stock part automatically instead of staff having to remember which
@@ -892,9 +908,40 @@ export default function WorkshopHub() {
     const committed = partCommittedToUpcoming[p.id] || 0;
     const onOrder = partOnOrder[p.id] || 0;
     const recent = partUsageRecent[p.id] || { jobs: 0, units: 0 };
-    return { ...p, weekly, weeksLeft, needsOrder: weeksLeft < REORDER_WEEKS, committed, onOrder, availableAfterUpcoming: p.stock + onOrder - committed, jobsUsed: recent.jobs, unitsUsed: recent.units, shortBookings: shortfallByPart[p.id]?.bookings || [] };
+    return { ...p, weekly, weeksLeft, needsOrder: weeksLeft < (isEngineOilPart(p) ? OIL_LEAD_DAYS / 7 : REORDER_WEEKS), committed, onOrder, availableAfterUpcoming: p.stock + onOrder - committed, jobsUsed: recent.jobs, unitsUsed: recent.units, shortBookings: shortfallByPart[p.id]?.bookings || [] };
   }), [parts, partUsageWeekly, partCommittedToUpcoming, partOnOrder, partUsageRecent, shortfallByPart]);
   const lowStockItems = stockRows.filter((r) => r.needsOrder);
+  // Ingenium stock: the parts in Ingenium job types' recipes that are kept in a
+  // separate stock (chain kits, VVT pulleys, cover gaskets, oil filters, oil).
+  const ingeniumStockIds = useMemo(() => {
+    const ids = new Set();
+    jobTypes.filter((j) => /ingenium/i.test(j.name)).forEach((j) => (j.bom || []).forEach((l) => {
+      const part = parts.find((x) => x.id === l.partId);
+      if (part && ingeniumStockKind(part)) ids.add(part.id);
+    }));
+    return ids;
+  }, [jobTypes, parts]);
+  const ingeniumStockRows = useMemo(() => stockRows.filter((r) => ingeniumStockIds.has(r.id)), [stockRows, ingeniumStockIds]);
+  // Ingenium jobs whose whole recipe is Ingenium stock and is physically on the
+  // shelf (walked in date order so one kit isn't counted for two cars) show as
+  // "Parts arrived" automatically. Anything with a part bought in for the job
+  // (e.g. a rebuild's bearings) is left for a manual tick.
+  const autoPartsIn = useMemo(() => {
+    const covered = new Set();
+    const avail = {};
+    parts.forEach((p) => { avail[p.id] = p.stock; });
+    activeBookings
+      .filter((b) => !b.workshopCompleted && !b.completed && !b.provisional && b.date && isIngeniumBooking(b, jobTypes) && !isRebuildBooking(b, jobTypes))
+      .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+      .forEach((b) => {
+        const lines = fullBookingBom(b, jobTypes).filter((l) => l.qty > 0);
+        if (lines.length === 0 || !lines.every((l) => ingeniumStockIds.has(l.partId))) return;
+        if (!lines.every((l) => (avail[l.partId] || 0) >= l.qty)) return;
+        lines.forEach((l) => { avail[l.partId] -= l.qty; });
+        covered.add(b.id);
+      });
+    return covered;
+  }, [activeBookings, jobTypes, parts, ingeniumStockIds]);
 
 
   // Shown once per calendar day (not per session, unlike the reorder alert
@@ -915,8 +962,8 @@ export default function WorkshopHub() {
     if (dow === 0 || dow === 6) return [];
     let next = addDaysISO(today, 1);
     while ([0, 6].includes(new Date(`${next}T00:00:00`).getDay())) next = addDaysISO(next, 1);
-    return bookings.filter((b) => b.date === next && !b.provisional && !b.partsArrived && !b.completed && !b.noShow && !b.customerCancelled);
-  }, [bookings]);
+    return bookings.filter((b) => b.date === next && !b.provisional && !b.partsArrived && !autoPartsIn.has(b.id) && !b.completed && !b.noShow && !b.customerCancelled);
+  }, [bookings, autoPartsIn]);
   useEffect(() => {
     if (partsNotInTomorrow.length > 0 && forecastShownDate !== todayISO()) setShowForecastAlert(true);
   }, [partsNotInTomorrow.map((b) => b.id).join(","), forecastShownDate]);
@@ -1770,6 +1817,7 @@ export default function WorkshopHub() {
           pendingReorder={pendingReorder} showReorderAlert={showReorderAlert}
           setShowReorderAlert={setShowReorderAlert} setDismissedReorderIds={setDismissedReorderIds}
           partsNotInTomorrow={partsNotInTomorrow} showForecastAlert={showForecastAlert} dismissForecastAlert={dismissForecastAlert}
+          autoPartsIn={autoPartsIn} ingeniumStockRows={ingeniumStockRows} shortfallByPart={shortfallByPart}
           jobCards={jobCards} jobApprovals={jobApprovals} updateJobApproval={updateJobApproval} removeJobApproval={removeJobApproval}
           suppliers={suppliers} addSupplier={addSupplierFn} updateSupplierField={updateSupplierFn} removeSupplier={removeSupplierFn}
           supplierInvoices={supplierInvoices} updateSupplierInvoiceField={updateSupplierInvoiceFn} removeSupplierInvoice={removeSupplierInvoiceFn}
@@ -1796,7 +1844,7 @@ function OfficeMode({
   priceHistory, recordPrice, pendingReorder, showReorderAlert, setShowReorderAlert, setDismissedReorderIds,
   updatePriceHistorySupplier, updateStockBatchSupplier,
   auditLog, addAuditLog,
-  partsNotInTomorrow, showForecastAlert, dismissForecastAlert,
+  partsNotInTomorrow, showForecastAlert, dismissForecastAlert, autoPartsIn, ingeniumStockRows, shortfallByPart,
   jobCards, jobApprovals, updateJobApproval, removeJobApproval,
   brands, addBrand, removeBrand, renameBrand, updateJobTypeBrand, removeJobType, updateJobTypeStandardPrice, updateJobTypePublicBookable, updateJobTypeInvoiceDescription,
   holidays, addHoliday, removeHoliday, setHolidayPaid, sickness, addSickness, removeSickness, lateness, addLateness, removeLateness, staffStartDates, setStaffStartDate,
@@ -2044,7 +2092,7 @@ function OfficeMode({
         </div>
       </div>
       <div className="wb-tabs">
-        {[["calendar", "Calendar", Calendar], ["jobs", "Jobs", List], ["requests", "Booking Requests", Inbox], ["cancellations", "Cancellations", CalendarX], ["stock", "Stock & Reorder", Package], ["quotes", "Quotes", Receipt], ["chainbelt", "Chain & Belt Quote", Wrench], ["supplierinvoices", "Supplier Invoices", FileText], ["suppliers", "Suppliers", Truck], ["jobtypes", "Job Types", ListChecks], ["holidays", "Holidays", Sun], ["sickness", "Sickness", Thermometer], ["wages", "Wages Report", Receipt], ["forecast", "Forecast", TrendingUp], ["monthly", "Monthly Totals", BarChart3], ["profitability", "Profitability", PoundSterling], ["audit", "Corrections & Deletions", History], ["settings", "Settings", SettingsIcon]].map(([key, label, Icon]) => (
+        {[["calendar", "Calendar", Calendar], ["jobs", "Jobs", List], ["requests", "Booking Requests", Inbox], ["cancellations", "Cancellations", CalendarX], ["stock", "Stock & Reorder", Package], ["ingstock", "Ingenium Stock", Package], ["quotes", "Quotes", Receipt], ["chainbelt", "Chain & Belt Quote", Wrench], ["supplierinvoices", "Supplier Invoices", FileText], ["suppliers", "Suppliers", Truck], ["jobtypes", "Job Types", ListChecks], ["holidays", "Holidays", Sun], ["sickness", "Sickness", Thermometer], ["wages", "Wages Report", Receipt], ["forecast", "Forecast", TrendingUp], ["monthly", "Monthly Totals", BarChart3], ["profitability", "Profitability", PoundSterling], ["audit", "Corrections & Deletions", History], ["settings", "Settings", SettingsIcon]].map(([key, label, Icon]) => (
           <div key={key} className={`wb-tab ${tab === key ? "active" : ""}`} onClick={() => setTab(key)}>
             <Icon size={14} /> {label}
             {key === "stock" && lowStockItems.length > 0 && <span className="wb-badge-low" style={{ marginLeft: 4 }}>{lowStockItems.length}</span>}
@@ -2066,7 +2114,7 @@ function OfficeMode({
             jobTypes={jobTypes} parts={parts} settings={settings} removeBooking={removeBooking} updateBooking={updateBooking}
             addBookingExtraCost={addBookingExtraCost} removeBookingExtraCost={removeBookingExtraCost}
             jobCards={jobCards} jobApprovals={jobApprovals} updateJobApproval={updateJobApproval} removeJobApproval={removeJobApproval}
-            holidays={holidays} onOpenCancellations={openCancellationsForDate} />
+            holidays={holidays} onOpenCancellations={openCancellationsForDate} autoPartsIn={autoPartsIn} />
         )}
         {tab === "cancellations" && (
           <CancellationsTab
@@ -2098,6 +2146,15 @@ function OfficeMode({
             stockBatches={stockBatches} orderStock={orderStock} deliverStock={deliverStock} cancelOrder={cancelOrder} amendOrder={amendOrder}
             priceHistory={priceHistory} recordPrice={recordPrice} brands={brands} addBrand={addBrand} removeBrand={removeBrand} renameBrand={renameBrand}
             addAuditLog={addAuditLog} onPrintOutstandingParts={() => setPrintOutstandingParts(true)} />
+        )}
+        {tab === "ingstock" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <IngeniumStockSummary rows={ingeniumStockRows} shortfallByPart={shortfallByPart} />
+            <StockTab bookings={bookings} stockRows={ingeniumStockRows} jobTypes={jobTypes} receiveStock={receiveStock} updatePartField={updatePartField} removePart={removePart}
+              stockBatches={stockBatches} orderStock={orderStock} deliverStock={deliverStock} cancelOrder={cancelOrder} amendOrder={amendOrder}
+              priceHistory={priceHistory} recordPrice={recordPrice} brands={brands} addBrand={addBrand} removeBrand={removeBrand} renameBrand={renameBrand}
+              addAuditLog={addAuditLog} onPrintOutstandingParts={() => setPrintOutstandingParts(true)} />
+          </div>
         )}
         {tab === "quotes" && (
           <QuotesTab quotes={quotes} updateQuoteField={updateQuoteField} removeQuote={removeQuote} />
@@ -3054,7 +3111,7 @@ function IntakeConfirmationModal({ booking, jobTypes, onClose, onConfirmed }) {
 // job's parts cost (the same figure the Profitability tab uses). The + under
 // the tick adds any additional parts (kept as the job's additional costs, so
 // they show in the job pricing too); the x beside one removes it.
-function PartsArrivedControl({ booking, updateBooking, addBookingExtraCost, removeBookingExtraCost }) {
+function PartsArrivedControl({ booking, autoIn, updateBooking, addBookingExtraCost, removeBookingExtraCost }) {
   const saved = booking.partsCostOverride;
   const [cost, setCost] = useState(saved != null ? String(saved) : "");
   const [adding, setAdding] = useState(false);
@@ -3076,11 +3133,11 @@ function PartsArrivedControl({ booking, updateBooking, addBookingExtraCost, remo
   return (
     <div onClick={(e) => e.stopPropagation()} style={{ marginTop: 4, display: "flex", flexDirection: "column", gap: 4, whiteSpace: "normal" }}>
       <label
-        style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11, fontWeight: 700, cursor: "pointer", color: booking.partsArrived ? "var(--green)" : "var(--muted)" }}
-        title="Tick when the parts for this job have arrived"
+        style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11, fontWeight: 700, cursor: autoIn && !booking.partsArrived ? "default" : "pointer", color: booking.partsArrived || autoIn ? "var(--green)" : "var(--muted)" }}
+        title={autoIn && !booking.partsArrived ? "Ticked automatically — everything this job needs is in the Ingenium stock" : "Tick when the parts for this job have arrived"}
       >
-        <input type="checkbox" checked={!!booking.partsArrived} onChange={() => updateBooking(booking.id, { partsArrived: !booking.partsArrived })} style={{ width: 15, height: 15, cursor: "pointer", accentColor: "#3db86a" }} />
-        Parts arrived
+        <input type="checkbox" checked={!!booking.partsArrived || !!autoIn} disabled={!!autoIn && !booking.partsArrived} onChange={() => updateBooking(booking.id, { partsArrived: !booking.partsArrived })} style={{ width: 15, height: 15, cursor: "pointer", accentColor: "#3db86a" }} />
+        {autoIn && !booking.partsArrived ? "Parts in (Ingenium stock)" : "Parts arrived"}
       </label>
       {booking.partsArrived && (
         <div>
@@ -3167,7 +3224,58 @@ function PartsNotInModal({ rows, jobTypes, updateBooking, onOpenBooking, onClose
   );
 }
 
-function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSelectedDay, onNewBooking, onProvisionalBooking, onEditBooking, onPrintJob, jobTypes, parts, settings, removeBooking, updateBooking, addBookingExtraCost, removeBookingExtraCost, jobCards, jobApprovals, updateJobApproval, removeJobApproval, holidays, onOpenCancellations }) {
+// Top of the Ingenium Stock tab: one line per kind of part (chain kits, VVT
+// pulleys, cover gaskets, oil filters, oil) plus the oil reorder timing — oil
+// takes 10 days from ordering, and most jobs (Ingenium and Ford) use 0W-30, so
+// "booked in" counts every upcoming job, not just Ingenium ones.
+function IngeniumStockSummary({ rows, shortfallByPart }) {
+  const kinds = Object.keys(INGENIUM_KIND_LABELS).map((kind) => {
+    const list = rows.filter((r) => ingeniumStockKind(r) === kind);
+    const sum = (k) => list.reduce((s, r) => s + (r[k] || 0), 0);
+    return { kind, label: INGENIUM_KIND_LABELS[kind], list, stock: sum("stock"), committed: sum("committed"), onOrder: sum("onOrder"), weekly: sum("weekly"), short: list.some((r) => shortfallByPart[r.id]) };
+  });
+  const oil = kinds.find((k) => k.kind === "oil");
+  const oilShort = oil.list.map((r) => shortfallByPart[r.id]).filter(Boolean).sort((a, b) => (a.date < b.date ? -1 : 1))[0];
+  const orderBy = oilShort ? addDaysISO(oilShort.date, -OIL_LEAD_DAYS) : null;
+  const fmt = (k, n) => (k === "oil" ? `≈ ${Math.round(n)} L` : String(Math.round(n * 100) / 100));
+  const weeksCover = oil.weekly > 0 ? oil.stock / oil.weekly : null;
+  return (
+    <div className="wb-panel">
+      <div style={{ fontWeight: 700, fontSize: 14, display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}><Package size={16} color="var(--amber)" /> Ingenium stock</div>
+      <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 10 }}>
+        Only the Ingenium parts kept in stock. Jobs that only need these are ticked "Parts in" on the calendar automatically while there's enough on the shelf.
+      </div>
+      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+        <thead>
+          <tr style={{ textAlign: "left", color: "var(--muted)", fontSize: 11 }}>
+            <th style={{ padding: "4px 6px" }}>Part type</th><th style={{ padding: "4px 6px" }}>In stock</th><th style={{ padding: "4px 6px" }}>Booked in</th><th style={{ padding: "4px 6px" }}>On order</th><th style={{ padding: "4px 6px" }}>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {kinds.map((k) => (
+            <tr key={k.kind} style={{ borderTop: "1px solid var(--line)" }}>
+              <td style={{ padding: "6px" }}>{k.label}</td>
+              <td className="wh-mono" style={{ padding: "6px", fontWeight: 700 }}>{fmt(k.kind, k.stock)}</td>
+              <td className="wh-mono" style={{ padding: "6px" }}>{fmt(k.kind, k.committed)}</td>
+              <td className="wh-mono" style={{ padding: "6px" }}>{fmt(k.kind, k.onOrder)}</td>
+              <td style={{ padding: "6px", fontWeight: 700, color: k.short ? "var(--red)" : "var(--green)" }}>{k.short ? "Short for booked jobs" : k.list.length === 0 ? "—" : "Covered"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div style={{ marginTop: 10, fontSize: 12, padding: "8px 10px", borderRadius: 6, border: `1px solid ${oilShort && orderBy <= todayISO() ? "var(--red)" : "var(--line)"}`, background: "var(--panel2)" }}>
+        <strong>Oil takes {OIL_LEAD_DAYS} days from ordering.</strong>{" "}
+        {oilShort
+          ? (orderBy <= todayISO()
+              ? <span style={{ color: "var(--red)", fontWeight: 700 }}>Order oil now — jobs from {fmtDate(oilShort.date)} are ≈ {Math.ceil(oilShort.shortBy)} L short.</span>
+              : <span>Order by <strong>{fmtDate(orderBy)}</strong> so it lands before the {fmtDate(oilShort.date)} job that would otherwise run short (≈ {Math.ceil(oilShort.shortBy)} L).</span>)
+          : <span>Covered for everything booked in{weeksCover != null ? ` — at recent use (≈ ${Math.round(oil.weekly)} L a week) that's about ${weeksCover.toFixed(1)} weeks of oil` : ""}. Order again when cover drops under {OIL_LEAD_DAYS} days.</span>}
+      </div>
+    </div>
+  );
+}
+
+function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSelectedDay, onNewBooking, onProvisionalBooking, onEditBooking, onPrintJob, jobTypes, parts, settings, removeBooking, updateBooking, addBookingExtraCost, removeBookingExtraCost, jobCards, jobApprovals, updateJobApproval, removeJobApproval, holidays, onOpenCancellations, autoPartsIn }) {
   const partsIndex = useMemo(() => Object.fromEntries(parts.map((p) => [p.id, p.name])), [parts]);
   const year = monthCursor.getFullYear(), month = monthCursor.getMonth();
   const firstDay = new Date(year, month, 1);
@@ -3265,13 +3373,13 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
                   return (
                     <div
                       key={b.id} className="wb-newin"
-                      style={b.workshopCompleted || b.completed ? { borderColor: "var(--red)", background: "rgba(226,87,76,0.10)" } : b.partsArrived ? { borderColor: "var(--green)", background: "rgba(61,184,106,0.10)" } : undefined}
+                      style={b.workshopCompleted || b.completed ? { borderColor: "var(--red)", background: "rgba(226,87,76,0.10)" } : (b.partsArrived || autoPartsIn?.has(b.id)) ? { borderColor: "var(--green)", background: "rgba(61,184,106,0.10)" } : undefined}
                       title={`${b.customerName || "Booking"} — ${b.vehicleModel || ""} ${b.reg || ""} — ${jtNameOf(b.jobTypeId)}${b.workshopCompleted || b.completed ? " — completed" : ""}`}
                     >
                       <strong>{b.customerName || "Booking"}</strong>
                       <span>{[b.reg, b.vehicleModel].filter(Boolean).join(" · ") || "car not recorded"}</span>
                       <span style={{ color: "var(--text)" }}>{jtNameOf(b.jobTypeId) || "Job not set"}{extra > 0 ? ` +${extra}` : ""} · {b.days || 1}d</span>
-                      <PartsArrivedControl booking={b} updateBooking={updateBooking} addBookingExtraCost={addBookingExtraCost} removeBookingExtraCost={removeBookingExtraCost} />
+                      <PartsArrivedControl booking={b} autoIn={!!autoPartsIn?.has(b.id)} updateBooking={updateBooking} addBookingExtraCost={addBookingExtraCost} removeBookingExtraCost={removeBookingExtraCost} />
                     </div>
                   );
                 })}
