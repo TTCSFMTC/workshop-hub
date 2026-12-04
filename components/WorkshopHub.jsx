@@ -12,6 +12,7 @@ import {
 import { QuotesTab } from "./QuotesTab";
 import { ChainBeltTab } from "./ChainBeltTab";
 import WorkPackPrintout from "./WorkPackPrintout";
+import { offerPrice } from "@/lib/offers";
 import {
   fetchAll, fetchParts, fetchJobTypes, fetchBookings, fetchJobCards, fetchJobApprovals, fetchSettings, fetchPriceHistory, fetchStockBatches, fetchBrands, fetchHolidays, fetchBonusRates, fetchStaffWages, fetchFixedCosts, fetchAuditLog, insertAuditLog,
   insertPart, updatePart, deletePart, insertJobType, renameJobType, updateJobTypeColor, updateJobTypeBrand, updateJobTypeStandardPrice, updateJobTypePublicBookable, updateJobTypeInvoiceDescription, deleteJobType, insertBrand, deleteBrand, renameBrand, addBomLine, updateBomLine, removeBomLine,
@@ -8169,7 +8170,8 @@ function ProvisionalBookingModal({ jobTypes, brands, defaultDate, onClose, onSav
   const [price, setPrice] = useState("");
   const pickJobType = (id) => {
     setJobTypeId(id);
-    const std = jobTypes.find((j) => j.id === id)?.standardPrice;
+    // Christmas offer price (see lib/offers.js) while it runs, otherwise the standard price
+    const std = offerPrice(id, date) ?? jobTypes.find((j) => j.id === id)?.standardPrice;
     setPrice(std != null ? String(std) : "");
   };
 
@@ -8299,6 +8301,8 @@ function NewBookingModal({ jobTypes, parts, settings, brands, defaultDate, booki
   // for that one job type if it hasn't been given a standard price yet.
   const priceForNewJobType = (id) => {
     const jt = jobTypes.find((j) => j.id === id);
+    const offer = offerPrice(id, date); // Christmas offer price while it runs (lib/offers.js)
+    if (offer != null) return offer;
     if (jt?.standardPrice != null) return jt.standardPrice;
     return isTimingChainReplacement(jt) ? STANDARD_TIMING_CHAIN_PRICE.jobValue : 0;
   };

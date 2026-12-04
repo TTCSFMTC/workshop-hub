@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { ChevronLeft, ChevronRight, Check, Wrench, AlertTriangle, HelpCircle, CalendarClock } from "lucide-react";
 import { fetchJobTypes } from "@/lib/data";
+import { offerPrice } from "@/lib/offers";
 import { BUSINESSES } from "@/lib/constants";
 
 // Matches PUBLIC_DAILY_CAP in lib/bookingCapacity.js: the old 3, plus 25%.
@@ -483,11 +484,24 @@ export default function PublicBooking() {
                         return (
                           <div key={jt.id} className={`pb-check ${on ? "on" : ""}`} onClick={() => toggleRequirement(jt.name)}>
                             <div style={{ width: 18, height: 18, borderRadius: 4, border: "2px solid currentColor", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{on && <Check size={12} />}</div>
-                            {jt.name}
+                            <span>
+                              {jt.name}
+                              {offerPrice(jt.id, selectedDay) != null && (
+                                <span style={{ display: "block", fontSize: 13, fontWeight: 700, color: "#0f6b3a" }}>
+                                  Christmas offer £{offerPrice(jt.id, selectedDay).toLocaleString("en-GB")}
+                                  {jt.standardPrice ? ` (normally £${Number(jt.standardPrice).toLocaleString("en-GB")})` : ""}*
+                                </span>
+                              )}
+                            </span>
                           </div>
                         );
                       })}
                     </div>
+                    {jobTypes.some((jt) => offerPrice(jt.id, selectedDay) != null) && (
+                      <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 8 }}>
+                        *Christmas offer prices are subject to a registration check and are held for work completed by 15 January.
+                      </div>
+                    )}
                   </div>
                   {showTransportChoice && <TransportChoice transportType={transportType} setTransportType={setTransportType} />}
                   <ResultAndSubmit result={result} canSubmit={canSubmit} submitting={submitting} submit={submit} termsViewed={termsViewed} setTermsViewed={setTermsViewed} termsAccepted={termsAccepted} setTermsAccepted={setTermsAccepted} />
