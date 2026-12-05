@@ -2153,6 +2153,7 @@ function OfficeMode({
         {tab === "ingstock" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <IngeniumStockSummary rows={ingeniumStockRows} shortfallByPart={shortfallByPart} />
+            <IngeniumMasterStock rows={ingeniumStockRows} receiveStock={receiveStock} addAuditLog={addAuditLog} />
             <StockTab bookings={bookings} stockRows={ingeniumStockRows} jobTypes={jobTypes} receiveStock={receiveStock} updatePartField={updatePartField} removePart={removePart}
               stockBatches={stockBatches} orderStock={orderStock} deliverStock={deliverStock} cancelOrder={cancelOrder} amendOrder={amendOrder}
               priceHistory={priceHistory} recordPrice={recordPrice} brands={brands} addBrand={addBrand} removeBrand={removeBrand} renameBrand={renameBrand}
@@ -3231,6 +3232,64 @@ function PartsNotInModal({ rows, jobTypes, updateBooking, onOpenBooking, onClose
 // pulleys, cover gaskets, oil filters, oil) plus the oil reorder timing — oil
 // takes 10 days from ordering, and most jobs (Ingenium and Ford) use 0W-30, so
 // "booked in" counts every upcoming job, not just Ingenium ones.
+// Type the true on-the-shelf number against each Ingenium part and save the
+// lot in one go (same receiveStock + Corrections log as the Stocktake).
+function IngeniumMasterStock({ rows, receiveStock, addAuditLog }) {
+  const [counts, setCounts] = useState({});
+  const kindOrder = Object.keys(INGENIUM_KIND_LABELS);
+  const sorted = [...rows].sort((a, b) => kindOrder.indexOf(ingeniumStockKind(a)) - kindOrder.indexOf(ingeniumStockKind(b)) || a.name.localeCompare(b.name));
+  const changes = sorted
+    .filter((r) => counts[r.id] !== undefined && counts[r.id] !== "" && Number.isFinite(parseFloat(counts[r.id])) && parseFloat(counts[r.id]) >= 0)
+    .map((r) => ({ r, counted: parseFloat(counts[r.id]), diff: +(parseFloat(counts[r.id]) - r.stock).toFixed(2) }))
+    .filter((c) => c.diff !== 0);
+  const apply = () => {
+    if (changes.length === 0) return;
+    const reason = promptReason(`Why are you setting ${changes.length} part${changes.length !== 1 ? "s" : ""}? (e.g. "Master stock count ${fmtDate(todayISO())}")`);
+    if (reason === null) return;
+    changes.forEach(({ r, counted, diff }) => {
+      receiveStock(r.id, diff);
+      addAuditLog(`Master stock set: ${r.name} ${r.stock} → ${counted} (${diff > 0 ? "+" : ""}${diff})`, reason);
+    });
+    setCounts({});
+  };
+  return (
+    <div className="wb-panel">
+      <div style={{ fontWeight: 700, fontSize: 14, display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}><ListChecks size={16} color="var(--amber)" /> Set master stock</div>
+      <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 10 }}>
+        Type what's really on the shelf against each part, then press Save. Leave a part blank to leave it as it is. Oil is in litres.
+      </div>
+      <div style={{ overflowX: "auto" }}>
+        <table className="wb-table">
+          <thead><tr><th>Part</th><th>Type</th><th>System shows</th><th>True stock</th><th>Change</th></tr></thead>
+          <tbody>
+            {sorted.map((r) => {
+              const raw = counts[r.id];
+              const n = raw === undefined || raw === "" ? null : parseFloat(raw);
+              const diff = n === null || !Number.isFinite(n) ? null : +(n - r.stock).toFixed(2);
+              return (
+                <tr key={r.id}>
+                  <td>{r.name}{r.partNumber ? <span style={{ color: "var(--muted)", fontSize: 11 }}> · {r.partNumber}</span> : null}</td>
+                  <td style={{ fontSize: 11, color: "var(--muted)" }}>{INGENIUM_KIND_LABELS[ingeniumStockKind(r)]}</td>
+                  <td className="wh-mono">{r.stock}</td>
+                  <td><input type="number" min="0" step="any" className="wb-input" style={{ width: 90 }} value={raw ?? ""} onChange={(e) => setCounts((prev) => ({ ...prev, [r.id]: e.target.value }))} /></td>
+                  <td className="wh-mono" style={{ color: diff === null || diff === 0 ? "var(--muted)" : diff < 0 ? "var(--red)" : "var(--green)" }}>
+                    {diff === null ? "" : diff === 0 ? "✓" : diff > 0 ? `+${diff}` : diff}
+                  </td>
+                </tr>
+              );
+            })}
+            {sorted.length === 0 && <tr><td colSpan={5} style={{ textAlign: "center", color: "var(--muted)", padding: 16 }}>No Ingenium parts found.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 10, gap: 10, flexWrap: "wrap" }}>
+        <div style={{ fontSize: 12, color: "var(--muted)" }}>{changes.length === 0 ? "No changes entered yet." : `${changes.length} part${changes.length !== 1 ? "s" : ""} will be changed.`}</div>
+        <button className="wb-btn" disabled={changes.length === 0} onClick={apply}>Save master stock</button>
+      </div>
+    </div>
+  );
+}
+
 function IngeniumStockSummary({ rows, shortfallByPart }) {
   const kinds = Object.keys(INGENIUM_KIND_LABELS).map((kind) => {
     const list = rows.filter((r) => ingeniumStockKind(r) === kind);
