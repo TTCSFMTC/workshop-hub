@@ -104,6 +104,12 @@ export default function BookingFormLink({ date, business, jobTypeId, jobName, ph
             <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 800, fontSize: 18, color: "var(--green)" }}><Check size={22} /> Thank you, {f.name.split(" ")[0]}</div>
             <div>We&apos;ve received your details and your agreement to our terms and conditions.</div>
             <div>We&apos;ll be in touch shortly to confirm your booking{date ? ` for ${fmtDate(date)}` : ""}.</div>
+            <div>We&apos;ll send you a message nearer the time.</div>
+            <div style={{ background: "var(--panel2)", borderRadius: 8, padding: 12, lineHeight: 1.5 }}>
+              <div className="bf-label" style={{ marginBottom: 4 }}>Our address</div>
+              Warrington 4x4 / The Timing Chain Specialists,<br />Unit 27 Tatton Court, Woolston,<br />Warrington WA1 4RR
+            </div>
+            <div>Unless agreed otherwise beforehand, please arrive between <strong>9.30 and 10am</strong> on the day.</div>
           </div>
         ) : (
           <>
