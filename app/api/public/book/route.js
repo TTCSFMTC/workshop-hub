@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
-import { BUSINESSES } from "@/lib/constants";
+import { BUSINESSES, HEARD_FROM_OPTIONS } from "@/lib/constants";
 import { sendBookingRequestNotification, sendTransportRequestEmail } from "@/lib/resend";
 import { techsOffOn, capForTechsOff, realBookingCountForDate, PUBLIC_DAILY_CAP as DAILY_CAP } from "@/lib/bookingCapacity";
 import { checkIngenium, ingeniumCountsByDate, ingeniumSlotsFor } from "@/lib/ingenium";
@@ -39,6 +39,7 @@ export async function POST(request) {
   const isNonRunner = !!body.isNonRunner;
   const symptoms = (body.symptoms || "").trim();
   const termsAccepted = !!body.termsAccepted;
+  const heardFrom = HEARD_FROM_OPTIONS.includes(body.heardFrom) ? body.heardFrom : null;
   // Collection/delivery is only ever offered for a Timing Chain Specialists
   // chain job — anything else sent from the client is ignored rather than
   // trusted, same reasoning as recomputing estimatedDays server-side below
@@ -57,6 +58,9 @@ export async function POST(request) {
   }
   if (!symptoms) {
     return NextResponse.json({ error: "Please tell us the symptoms or any warning lights." }, { status: 400 });
+  }
+  if (!heardFrom) {
+    return NextResponse.json({ error: "Please tell us how you heard about us." }, { status: 400 });
   }
   if (!termsAccepted) {
     return NextResponse.json({ error: "Please accept the terms and conditions to continue." }, { status: 400 });
@@ -86,7 +90,7 @@ export async function POST(request) {
       const { error: insertError } = await supabaseAdmin.from("booking_requests").insert({
         name, address, phone, email, reg, business, date, second_date: secondDate,
         requirements: ["Emergency Appointment"], is_emergency: true,
-        is_non_runner: isNonRunner, symptoms, terms_accepted_at: new Date().toISOString(),
+        is_non_runner: isNonRunner, symptoms, terms_accepted_at: new Date().toISOString(), heard_from: heardFrom,
       });
       if (insertError) throw insertError;
       try {
@@ -150,7 +154,7 @@ export async function POST(request) {
 
     const row = {
       name, address, phone, email, reg, business, date, requirements, other_details: isOther ? otherDetails : null,
-      is_non_runner: isNonRunner, symptoms, terms_accepted_at: new Date().toISOString(),
+      is_non_runner: isNonRunner, symptoms, terms_accepted_at: new Date().toISOString(), heard_from: heardFrom,
       transport_type: transportType, estimated_days: estimatedDays,
       transport_status: transportType === "none" ? "not_required" : "pending",
     };
