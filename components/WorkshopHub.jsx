@@ -338,6 +338,80 @@ Many thanks,
 ${b.business}`;
 }
 
+// "Send booking form" on the Calendar — office clicks a day, types the
+// customer's number and WhatsApp opens with this ready to send. The customer
+// fills the lines in and sends it back; office pastes the reply into New
+// booking ("Paste the customer's WhatsApp message"), which picks the labelled
+// lines back out (see parseLabelled / heardFromFromText below).
+function bookingFormMessage(business, date) {
+  return `Hi, thanks for getting in touch with ${business}.
+
+We can book you in on ${fmtDate(date)}. To confirm, please copy this message, fill in your details and send it back to us:
+
+Name:
+Mobile number:
+Email:
+Address:
+Vehicle reg:
+Make & model:
+Symptoms / warning lights:
+Is it a non-runner? (yes/no):
+How did you hear about us? (Facebook advert / Facebook group / Google / Recommended / Used you before / Other):
+
+Please also read our terms and conditions before we confirm:
+https://www.warrington4x4.co.uk/terms
+
+Many thanks,
+${business}`;
+}
+// Value after "Label:" on its own line in a filled-in booking form, or "".
+function parseLabelled(text, labelRe) {
+  for (const line of (text || "").split("\n")) {
+    const m = line.match(new RegExp(`^\\s*(?:${labelRe})[^:]*:\\s*(.*)$`, "i"));
+    if (m && m[1].trim()) return m[1].trim();
+  }
+  return "";
+}
+function heardFromFromText(text) {
+  const v = parseLabelled(text, "how did you hear").toLowerCase();
+  if (!v) return "";
+  if (/group/.test(v)) return "Facebook group or post";
+  if (/facebook|instagram|insta|fb|advert|\bad\b/.test(v)) return "Facebook / Instagram advert";
+  if (/map|review/.test(v)) return "Google Maps / reviews";
+  if (/google|search/.test(v)) return "Google search";
+  if (/website|web site/.test(v)) return "Our website";
+  if (/recommend|friend|family|word of mouth|told/.test(v)) return "Recommended by someone";
+  if (/before|used you|previous|again|repeat/.test(v)) return "Used you before";
+  return "Other";
+}
+
+function SendBookingFormModal({ date, onClose }) {
+  const [phone, setPhone] = useState("");
+  const [business, setBusiness] = useState(BUSINESSES[0]);
+  const [day, setDay] = useState(date);
+  const ok = phone.replace(/\D/g, "").length >= 10 && !!day;
+  return (
+    <div className="wb-modal-backdrop" onClick={onClose}>
+      <div className="wb-modal" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
+        <div style={{ padding: 16, borderBottom: "1px solid var(--line)", fontWeight: 700 }}>Send booking form by WhatsApp</div>
+        <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
+          <div><label className="wb-label">Customer&apos;s mobile number</label><input className="wb-input" type="tel" autoFocus placeholder="07…" value={phone} onChange={(e) => setPhone(e.target.value)} /></div>
+          <div><label className="wb-label">Day</label><input type="date" className="wb-input" value={day} onChange={(e) => setDay(e.target.value)} /></div>
+          <div><label className="wb-label">Business</label><select className="wb-select" value={business} onChange={(e) => setBusiness(e.target.value)}>{BUSINESSES.map((b) => <option key={b} value={b}>{b}</option>)}</select></div>
+          <div style={{ fontSize: 11, color: "var(--muted)" }}>Opens WhatsApp with the booking form for {day ? fmtDate(day) : "that day"}. When they send it back, paste their reply into New booking.</div>
+        </div>
+        <div style={{ padding: 16, borderTop: "1px solid var(--line)", display: "flex", justifyContent: "flex-end", gap: 8 }}>
+          <button className="wb-btn-ghost" onClick={onClose}>Cancel</button>
+          <button className="wb-btn" disabled={!ok} style={{ background: "#25D366", color: "#0b1a10", ...(ok ? {} : { opacity: 0.5, cursor: "not-allowed" }) }}
+            onClick={() => { window.open(whatsappLink(phone, bookingFormMessage(business, day)), "_blank"); onClose(); }}>
+            <MessageCircle size={14} /> Open WhatsApp
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function reminderMessage(b) {
   const reminder = b.business === "Timing Chain Specialists"
     ? "just a reminder, please make sure your locking wheel nut is left in the centre cupholder ready for our collection driver."
@@ -3380,6 +3454,7 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
   // same "quick peek, not a setting" pattern as the other collapse toggles
   // in this app (Job Types, Stock rows).
   const [expandedCompleted, setExpandedCompleted] = useState(() => new Set());
+  const [sendFormOpen, setSendFormOpen] = useState(false);
   const toggleCompletedExpanded = (id) => setExpandedCompleted((prev) => { const next = new Set(prev); next.has(id) ? next.delete(id) : next.add(id); return next; });
 
   return (
@@ -3388,12 +3463,14 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
       <TwoDayReminderBanner bookings={bookings} updateBooking={updateBooking} />
       <FollowUpBanner bookings={bookings} updateBooking={updateBooking} />
       <ReviewFollowUpBanner bookings={bookings} updateBooking={updateBooking} />
+      {sendFormOpen && <SendBookingFormModal date={selectedDay || todayISO()} onClose={() => setSendFormOpen(false)} />}
       <div className="wb-cal-layout">
       <div className="wb-panel">
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14, flexWrap: "wrap", gap: 10 }}>
           <div style={{ display: "flex", gap: 8 }}>
             <button className="wb-btn" onClick={onNewBooking}><Plus size={14} /> New booking</button>
             <button className="wb-btn-ghost" onClick={onProvisionalBooking} title="Hold a date offered to a customer who hasn't confirmed yet"><Bookmark size={14} /> Provisional</button>
+            <button className="wb-btn-ghost" style={{ color: "#25D366", borderColor: "#1f4530" }} onClick={() => setSendFormOpen(true)} title="WhatsApp the customer a booking form for the selected day"><MessageCircle size={14} /> Send booking form</button>
             <button
               className={newInOnly ? "wb-btn" : "wb-btn-ghost"} onClick={() => setNewInOnly((v) => !v)}
               title="Show only the cars being dropped off each day, with a summary of the car and job"
@@ -8417,8 +8494,18 @@ function NewBookingModal({ jobTypes, parts, settings, brands, defaultDate, booki
   const withinFreeRadius = typeof distanceMiles === "number" ? distanceMiles <= 150 : null;
   const runParse = () => {
     const phoneFound = extractPhone(pasteText), regFound = extractReg(pasteText), emailFound = extractEmail(pasteText), nameGuess = guessName(pasteText, phoneFound);
-    if (phoneFound) setPhone(phoneFound); if (regFound) setReg(regFound); if (emailFound) setEmail(emailFound); if (nameGuess) setCustomerName(nameGuess);
-    setSymptoms(pasteText.trim());
+    const labelledName = parseLabelled(pasteText, "name"), heard = heardFromFromText(pasteText);
+    if (phoneFound) setPhone(phoneFound); if (regFound) setReg(regFound); if (emailFound) setEmail(emailFound);
+    if (labelledName) setCustomerName(labelledName); else if (nameGuess) setCustomerName(nameGuess);
+    if (heard) setHeardFrom(heard);
+    // A filled-in "Send booking form" reply: keep just the answers in the
+    // notes rather than the whole form; anything else is pasted as before.
+    const labelledSymptoms = parseLabelled(pasteText, "symptoms"), nonRunner = /^y/i.test(parseLabelled(pasteText, "is it a non-runner"));
+    const labelledAddress = parseLabelled(pasteText, "address"), labelledVehicle = parseLabelled(pasteText, "make");
+    if (labelledAddress) setPickupAddress(labelledAddress);
+    setSymptoms(labelledSymptoms || nonRunner || labelledVehicle
+      ? [nonRunner ? "NON-RUNNER" : null, labelledVehicle ? `Vehicle: ${labelledVehicle}` : null, labelledSymptoms || null].filter(Boolean).join("\n")
+      : pasteText.trim());
   };
   const canSave = customerName.trim() && date && jobTypeId;
 
