@@ -339,27 +339,24 @@ ${b.business}`;
 }
 
 // "Send booking form" on the Calendar — office clicks a day, types the
-// customer's number and WhatsApp opens with this ready to send. The customer
-// fills the lines in and sends it back; office pastes the reply into New
-// booking ("Paste the customer's WhatsApp message"), which picks the labelled
-// lines back out (see parseLabelled / heardFromFromText below).
-function bookingFormMessage(business, date) {
-  return `Hi, thanks for getting in touch with ${business}.
+// customer's number and WhatsApp opens with a link to /book/confirm for that
+// day. Every box there is required and the terms must be ticked before it
+// sends; it lands in Booking Requests with the time they agreed.
+function bookingFormLink(business, date, jobTypeId, phone) {
+  const q = new URLSearchParams({ d: date, b: String(Math.max(0, BUSINESSES.indexOf(business))) });
+  if (jobTypeId) q.set("j", jobTypeId);
+  if (phone) q.set("p", phone.trim());
+  return `${window.location.origin}/book/confirm?${q.toString()}`;
+}
+function bookingFormMessage(business, date, link) {
+  return `Hi, thanks for getting in touch with ${business}, it was a pleasure speaking with you.
 
-We can book you in on ${fmtDate(date)}. To confirm, please copy this message, fill in your details and send it back to us:
+We've pencilled you in for ${fmtDate(date)}.
 
-Name:
-Mobile number:
-Email:
-Address:
-Vehicle reg:
-Make & model:
-Symptoms / warning lights:
-Is it a non-runner? (yes/no):
-How did you hear about us? (Facebook advert / Facebook group / Google / Recommended / Used you before / Other):
+⚠️ YOUR BOOKING IS NOT CONFIRMED until you complete this short form and agree to our terms and conditions:
+${link}
 
-Please also read our terms and conditions before we confirm:
-https://www.warrington4x4.co.uk/terms
+It only takes a couple of minutes. If you have any questions, just reply here.
 
 Many thanks,
 ${business}`;
@@ -385,10 +382,11 @@ function heardFromFromText(text) {
   return "Other";
 }
 
-function SendBookingFormModal({ date, onClose }) {
+function SendBookingFormModal({ date, jobTypes, onClose }) {
   const [phone, setPhone] = useState("");
   const [business, setBusiness] = useState(BUSINESSES[0]);
   const [day, setDay] = useState(date);
+  const [jobTypeId, setJobTypeId] = useState("");
   const ok = phone.replace(/\D/g, "").length >= 10 && !!day;
   return (
     <div className="wb-modal-backdrop" onClick={onClose}>
@@ -398,12 +396,13 @@ function SendBookingFormModal({ date, onClose }) {
           <div><label className="wb-label">Customer&apos;s mobile number</label><input className="wb-input" type="tel" autoFocus placeholder="07…" value={phone} onChange={(e) => setPhone(e.target.value)} /></div>
           <div><label className="wb-label">Day</label><input type="date" className="wb-input" value={day} onChange={(e) => setDay(e.target.value)} /></div>
           <div><label className="wb-label">Business</label><select className="wb-select" value={business} onChange={(e) => setBusiness(e.target.value)}>{BUSINESSES.map((b) => <option key={b} value={b}>{b}</option>)}</select></div>
-          <div style={{ fontSize: 11, color: "var(--muted)" }}>Opens WhatsApp with the booking form for {day ? fmtDate(day) : "that day"}. When they send it back, paste their reply into New booking.</div>
+          <div><label className="wb-label">Job (optional)</label><select className="wb-select" value={jobTypeId} onChange={(e) => setJobTypeId(e.target.value)}><option value="">Not decided yet</option>{(jobTypes || []).map((jt) => <option key={jt.id} value={jt.id}>{jt.name}</option>)}</select></div>
+          <div style={{ fontSize: 11, color: "var(--muted)" }}>Opens WhatsApp with a link to the booking form for {day ? fmtDate(day) : "that day"}. They must fill in every box and tick that they agree to the terms before it sends. It then appears in Booking Requests.</div>
         </div>
         <div style={{ padding: 16, borderTop: "1px solid var(--line)", display: "flex", justifyContent: "flex-end", gap: 8 }}>
           <button className="wb-btn-ghost" onClick={onClose}>Cancel</button>
           <button className="wb-btn" disabled={!ok} style={{ background: "#25D366", color: "#0b1a10", ...(ok ? {} : { opacity: 0.5, cursor: "not-allowed" }) }}
-            onClick={() => { window.open(whatsappLink(phone, bookingFormMessage(business, day)), "_blank"); onClose(); }}>
+            onClick={() => { window.open(whatsappLink(phone, bookingFormMessage(business, day, bookingFormLink(business, day, jobTypeId, phone))), "_blank"); onClose(); }}>
             <MessageCircle size={14} /> Open WhatsApp
           </button>
         </div>
@@ -3463,7 +3462,7 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
       <TwoDayReminderBanner bookings={bookings} updateBooking={updateBooking} />
       <FollowUpBanner bookings={bookings} updateBooking={updateBooking} />
       <ReviewFollowUpBanner bookings={bookings} updateBooking={updateBooking} />
-      {sendFormOpen && <SendBookingFormModal date={selectedDay || todayISO()} onClose={() => setSendFormOpen(false)} />}
+      {sendFormOpen && <SendBookingFormModal date={selectedDay || todayISO()} jobTypes={jobTypes} onClose={() => setSendFormOpen(false)} />}
       <div className="wb-cal-layout">
       <div className="wb-panel">
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14, flexWrap: "wrap", gap: 10 }}>
@@ -8134,6 +8133,9 @@ function BookingRequestsTab({ requests, jobTypes, bookings, holidays, onAccept, 
                 <div style={{ marginTop: 8, fontSize: 12, background: "var(--panel2)", borderRadius: 6, padding: 8, whiteSpace: "pre-wrap" }}>
                   <strong>Symptoms:</strong> {req.symptoms}
                 </div>
+              )}
+              {req.terms_accepted_at && (
+                <div style={{ marginTop: 6, fontSize: 12, color: "var(--green)" }}><Check size={11} style={{ display: "inline", marginRight: 4 }} />Agreed to terms {new Date(req.terms_accepted_at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</div>
               )}
               {req.heard_from && (
                 <div style={{ marginTop: 6, fontSize: 12, color: "var(--muted)" }}><strong>Heard about us:</strong> {req.heard_from}</div>
