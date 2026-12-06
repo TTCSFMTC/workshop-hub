@@ -34,7 +34,7 @@ import {
   subscribeTable,
 } from "@/lib/data";
 import { CALENDAR_COLORS } from "@/lib/calendarColors";
-import { BUSINESSES, REVIEW_LINKS, BANK_DETAILS } from "@/lib/constants";
+import { BUSINESSES, REVIEW_LINKS, BANK_DETAILS, HEARD_FROM_OPTIONS } from "@/lib/constants";
 import * as XLSX from "xlsx";
 import { BookingShareActions } from "./BookingShareActions";
 import { SupplierInvoicesTab } from "./SupplierInvoicesTab";
@@ -2238,6 +2238,7 @@ function OfficeMode({
           initialValues={acceptingRequest ? {
             customerName: acceptingRequest.name, phone: acceptingRequest.phone, email: acceptingRequest.email, reg: acceptingRequest.reg,
             business: acceptingRequest.business, date: acceptingRequest.date, pickupAddress: acceptingRequest.address,
+            heardFrom: acceptingRequest.heard_from || "",
             symptoms: [
               acceptingRequest.is_non_runner ? "NON-RUNNER" : null,
               acceptingRequest.needs_collection_quote ? "NEEDS A QUOTE TO COLLECT" : null,
@@ -8057,6 +8058,9 @@ function BookingRequestsTab({ requests, jobTypes, bookings, holidays, onAccept, 
                   <strong>Symptoms:</strong> {req.symptoms}
                 </div>
               )}
+              {req.heard_from && (
+                <div style={{ marginTop: 6, fontSize: 12, color: "var(--muted)" }}><strong>Heard about us:</strong> {req.heard_from}</div>
+              )}
               {req.other_details && (
                 <div style={{ marginTop: 8, fontSize: 12, background: "var(--panel2)", borderRadius: 6, padding: 8, whiteSpace: "pre-wrap" }}>
                   {req.other_details}
@@ -8311,6 +8315,7 @@ function NewBookingModal({ jobTypes, parts, settings, brands, defaultDate, booki
   const [beltChainResult, setBeltChainResult] = useState(null);
   const [beltChainError, setBeltChainError] = useState("");
   const [symptoms, setSymptoms] = useState(booking?.symptoms || initialValues?.symptoms || "");
+  const [heardFrom, setHeardFrom] = useState(booking?.heardFrom || initialValues?.heardFrom || "");
   const [business, setBusiness] = useState(booking?.business || initialValues?.business || BUSINESSES[0]);
   const [jobTypeId, setJobTypeId] = useState(booking?.jobTypeId || initialValues?.jobTypeId || jobTypes[0]?.id || "");
   const [extraJobTypeIds, setExtraJobTypeIds] = useState(booking?.extraJobTypeIds || []);
@@ -8520,6 +8525,14 @@ function NewBookingModal({ jobTypes, parts, settings, brands, defaultDate, booki
             </div>
           </div>
           <div><label className="wb-label">Symptoms / notes</label><textarea className="wb-textarea" rows={3} value={symptoms} onChange={(e) => setSymptoms(e.target.value)} /></div>
+          <div>
+            <label className="wb-label">How did they hear about us?</label>
+            <select className="wb-select" value={heardFrom} onChange={(e) => setHeardFrom(e.target.value)}>
+              <option value="">Not asked yet</option>
+              {HEARD_FROM_OPTIONS.map((o) => <option key={o} value={o}>{o}</option>)}
+              {heardFrom && !HEARD_FROM_OPTIONS.includes(heardFrom) && <option value={heardFrom}>{heardFrom}</option>}
+            </select>
+          </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
             <div><label className="wb-label">Job type</label><select className="wb-select" value={jobTypeId} onChange={(e) => { setJobTypeId(e.target.value); setExtraJobTypeIds((prev) => prev.filter((x) => x !== e.target.value)); }}>{jobTypes.map((jt) => <option key={jt.id} value={jt.id}>{jt.name}</option>)}</select></div>
             <div><label className="wb-label">Booking date</label><input type="date" className="wb-input" value={date} onChange={(e) => setDate(e.target.value)} /></div>
@@ -8719,7 +8732,7 @@ function NewBookingModal({ jobTypes, parts, settings, brands, defaultDate, booki
           <button className="wb-btn-ghost" onClick={onClose}>Cancel</button>
           <button className="wb-btn" disabled={!canSave} style={!canSave ? { opacity: 0.5, cursor: "not-allowed" } : {}} onClick={() => {
             const payload = {
-              customerName: customerName.trim(), phone: phone.trim(), email: email.trim(), reg: reg.trim(), symptoms: symptoms.trim(), business, jobTypeId, extraJobTypeIds, extraParts, bomQtyOverrides, customParts, date, days, vehicleModel,
+              customerName: customerName.trim(), phone: phone.trim(), email: email.trim(), reg: reg.trim(), symptoms: symptoms.trim(), heardFrom, business, jobTypeId, extraJobTypeIds, extraParts, bomQtyOverrides, customParts, date, days, vehicleModel,
               provisional,
               notifyIfEarlierSlot,
               pickupRequired: isTCS ? true : pickupRequired, pickupAddress: pickupAddress.trim(), postcode: postcode.trim(),

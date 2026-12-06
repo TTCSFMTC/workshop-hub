@@ -4,7 +4,7 @@ import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { ChevronLeft, ChevronRight, Check, Wrench, AlertTriangle, HelpCircle, CalendarClock } from "lucide-react";
 import { fetchJobTypes } from "@/lib/data";
 import { offerPrice } from "@/lib/offers";
-import { BUSINESSES } from "@/lib/constants";
+import { BUSINESSES, HEARD_FROM_OPTIONS } from "@/lib/constants";
 
 // Matches PUBLIC_DAILY_CAP in lib/bookingCapacity.js: the old 3, plus 25%.
 const DAILY_CAP = 4;
@@ -72,6 +72,13 @@ const ContactFields = ({ form, setForm }) => (
         className="pb-textarea" rows={3} placeholder="e.g. rattling on cold start, engine management light on"
         value={form.symptoms} onChange={(e) => setForm((f) => ({ ...f, symptoms: e.target.value }))}
       />
+    </div>
+    <div>
+      <label className="pb-label">How did you hear about us?</label>
+      <select className="pb-input" value={form.heardFrom} onChange={(e) => setForm((f) => ({ ...f, heardFrom: e.target.value }))}>
+        <option value="">Please choose…</option>
+        {HEARD_FROM_OPTIONS.map((o) => <option key={o} value={o}>{o}</option>)}
+      </select>
     </div>
   </>
 );
@@ -204,7 +211,7 @@ export default function PublicBooking() {
   const [dayCaps, setDayCaps] = useState({}); // per-date cap, shrunk when a technician's on holiday
   const [jobTypes, setJobTypes] = useState([]);
   const [selectedDay, setSelectedDay] = useState(null);
-  const [form, setForm] = useState({ name: "", address: "", phone: "", email: "", reg: "", business: BUSINESSES[0], requirements: [], otherDetails: "", isNonRunner: false, symptoms: "" });
+  const [form, setForm] = useState({ name: "", address: "", phone: "", email: "", reg: "", business: BUSINESSES[0], requirements: [], otherDetails: "", isNonRunner: false, symptoms: "", heardFrom: "" });
   const [emergencyDate1, setEmergencyDate1] = useState("");
   const [emergencyDate2, setEmergencyDate2] = useState("");
   const [transportType, setTransportType] = useState("none"); // "none" | "collect" | "collect_deliver" — chain jobs only, see TransportChoice
@@ -306,7 +313,7 @@ export default function PublicBooking() {
     setPath(null);
     setResult(null);
     setSelectedDay(null);
-    setForm({ name: "", address: "", phone: "", email: "", reg: "", business: BUSINESSES[0], requirements: [], otherDetails: "", isNonRunner: false, symptoms: "" });
+    setForm({ name: "", address: "", phone: "", email: "", reg: "", business: BUSINESSES[0], requirements: [], otherDetails: "", isNonRunner: false, symptoms: "", heardFrom: "" });
     setEmergencyDate1(""); setEmergencyDate2("");
     setVehicleCheck(null); setRegError(""); setDateOff(false); setRequestedDate("");
     setTransportType("none");
@@ -314,7 +321,7 @@ export default function PublicBooking() {
   };
 
   const canSubmit = (() => {
-    if (!form.name.trim() || !form.phone.trim() || !form.reg.trim() || !form.email.trim() || !form.symptoms.trim()) return false;
+    if (!form.name.trim() || !form.phone.trim() || !form.reg.trim() || !form.email.trim() || !form.symptoms.trim() || !form.heardFrom) return false;
     if (!termsAccepted) return false;
     if (path === "emergency") return !!emergencyDate1 && !!emergencyDate2;
     if (path === "other") return !!selectedDay && form.otherDetails.trim().length > 0;
@@ -328,7 +335,7 @@ export default function PublicBooking() {
     setResult(null);
     const base = {
       name: form.name.trim(), address: form.address.trim(), phone: form.phone.trim(), email: form.email.trim(),
-      reg: form.reg.trim().toUpperCase(), business: form.business, isNonRunner: form.isNonRunner, symptoms: form.symptoms.trim(),
+      reg: form.reg.trim().toUpperCase(), business: form.business, isNonRunner: form.isNonRunner, symptoms: form.symptoms.trim(), heardFrom: form.heardFrom,
       termsAccepted,
     };
     const payload =
