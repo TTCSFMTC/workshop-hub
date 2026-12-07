@@ -385,11 +385,34 @@ function heardFromFromText(text) {
   return "Other";
 }
 
-function SendBookingFormModal({ date, onClose }) {
+function SendBookingFormModal({ date, jobTypes, brands, onHold, onClose }) {
   const [phone, setPhone] = useState("");
   const [business, setBusiness] = useState(BUSINESSES[0]);
   const [day, setDay] = useState(date);
-  const ok = phone.replace(/\D/g, "").length >= 10 && !!day;
+  // Sending the form also holds the day as a provisional booking (white on the
+  // calendar, counts toward the day) until the customer confirms — then tick
+  // "Customer confirmed" on its calendar card to cement it.
+  const [hold, setHold] = useState(true);
+  const [jobTypeId, setJobTypeId] = useState("");
+  const [reg, setReg] = useState("");
+  const ok = phone.replace(/\D/g, "").length >= 10 && !!day && (!hold || !!jobTypeId);
+  const send = () => {
+    if (hold) {
+      const jt = jobTypes.find((j) => j.id === jobTypeId);
+      const price = Number(jt?.standardPrice) || 0;
+      onHold({
+        business, reg: reg.trim(), vehicleModel: "", customerName: reg.trim() || `Awaiting form reply (${phone.trim()})`, phone: phone.trim(), email: "",
+        symptoms: `Booking form sent by WhatsApp for ${fmtDate(day)} — awaiting the customer's reply.`,
+        jobTypeId, date: day, days: defaultDaysForJobType(jt, brands) || MIN_BOOKING_DAYS,
+        jobValue: price, labourCost: 0, transportCost: 0,
+        jobTypePrices: price > 0 ? [{ jobTypeId, price }] : [],
+        pickupRequired: false, pickupAddress: "", postcode: "", distanceMiles: null,
+        provisional: true,
+      });
+    }
+    window.open(whatsappLink(phone, bookingFormMessage(business, day)), "_blank");
+    onClose();
+  };
   return (
     <div className="wb-modal-backdrop" onClick={onClose}>
       <div className="wb-modal" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
@@ -398,12 +421,27 @@ function SendBookingFormModal({ date, onClose }) {
           <div><label className="wb-label">Customer&apos;s mobile number</label><input className="wb-input" type="tel" autoFocus placeholder="07…" value={phone} onChange={(e) => setPhone(e.target.value)} /></div>
           <div><label className="wb-label">Day</label><input type="date" className="wb-input" value={day} onChange={(e) => setDay(e.target.value)} /></div>
           <div><label className="wb-label">Business</label><select className="wb-select" value={business} onChange={(e) => setBusiness(e.target.value)}>{BUSINESSES.map((b) => <option key={b} value={b}>{b}</option>)}</select></div>
-          <div style={{ fontSize: 11, color: "var(--muted)" }}>Opens WhatsApp with the booking form for {day ? fmtDate(day) : "that day"}. When they send it back, paste their reply into New booking.</div>
+          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+            <input type="checkbox" checked={hold} onChange={(e) => setHold(e.target.checked)} /> Hold this day provisionally until they confirm
+          </label>
+          {hold && (
+            <>
+              <div>
+                <label className="wb-label">Job type</label>
+                <select className="wb-select" value={jobTypeId} onChange={(e) => setJobTypeId(e.target.value)}>
+                  <option value="">Select…</option>
+                  {jobTypes.map((jt) => <option key={jt.id} value={jt.id}>{jt.name}</option>)}
+                </select>
+              </div>
+              <div><label className="wb-label">Registration (if you have it)</label><input className="wb-input" value={reg} onChange={(e) => setReg(e.target.value.toUpperCase())} placeholder="optional" /></div>
+            </>
+          )}
+          <div style={{ fontSize: 11, color: "var(--muted)" }}>Opens WhatsApp with the booking form for {day ? fmtDate(day) : "that day"}. When they send it back, paste their reply into New booking{hold ? ", then tick \"Customer confirmed\" on the provisional booking to lock the day in" : ""}.</div>
         </div>
         <div style={{ padding: 16, borderTop: "1px solid var(--line)", display: "flex", justifyContent: "flex-end", gap: 8 }}>
           <button className="wb-btn-ghost" onClick={onClose}>Cancel</button>
           <button className="wb-btn" disabled={!ok} style={{ background: "#25D366", color: "#0b1a10", ...(ok ? {} : { opacity: 0.5, cursor: "not-allowed" }) }}
-            onClick={() => { window.open(whatsappLink(phone, bookingFormMessage(business, day)), "_blank"); onClose(); }}>
+            onClick={send}>
             <MessageCircle size={14} /> Open WhatsApp
           </button>
         </div>
@@ -2236,7 +2274,7 @@ function OfficeMode({
             jobTypes={jobTypes} parts={parts} settings={settings} removeBooking={removeBooking} updateBooking={updateBooking}
             addBookingExtraCost={addBookingExtraCost} removeBookingExtraCost={removeBookingExtraCost}
             jobCards={jobCards} jobApprovals={jobApprovals} updateJobApproval={updateJobApproval} removeJobApproval={removeJobApproval}
-            holidays={holidays} onOpenCancellations={openCancellationsForDate} autoPartsIn={autoPartsIn} />
+            holidays={holidays} onOpenCancellations={openCancellationsForDate} autoPartsIn={autoPartsIn} brands={brands} addBooking={addBooking} />
         )}
         {tab === "cancellations" && (
           <CancellationsTab
@@ -3463,7 +3501,7 @@ function IngeniumStockSummary({ rows, shortfallByPart }) {
   );
 }
 
-function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSelectedDay, onNewBooking, onProvisionalBooking, onEditBooking, onPrintJob, jobTypes, parts, settings, removeBooking, updateBooking, addBookingExtraCost, removeBookingExtraCost, jobCards, jobApprovals, updateJobApproval, removeJobApproval, holidays, onOpenCancellations, autoPartsIn }) {
+function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSelectedDay, onNewBooking, onProvisionalBooking, onEditBooking, onPrintJob, jobTypes, parts, settings, removeBooking, updateBooking, addBookingExtraCost, removeBookingExtraCost, jobCards, jobApprovals, updateJobApproval, removeJobApproval, holidays, onOpenCancellations, autoPartsIn, brands, addBooking }) {
   const partsIndex = useMemo(() => Object.fromEntries(parts.map((p) => [p.id, p.name])), [parts]);
   const year = monthCursor.getFullYear(), month = monthCursor.getMonth();
   const firstDay = new Date(year, month, 1);
@@ -3508,7 +3546,7 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
       <TwoDayReminderBanner bookings={bookings} updateBooking={updateBooking} />
       <FollowUpBanner bookings={bookings} updateBooking={updateBooking} />
       <ReviewFollowUpBanner bookings={bookings} updateBooking={updateBooking} />
-      {sendFormOpen && <SendBookingFormModal date={selectedDay || todayISO()} onClose={() => setSendFormOpen(false)} />}
+      {sendFormOpen && <SendBookingFormModal date={selectedDay || todayISO()} jobTypes={jobTypes} brands={brands || []} onHold={addBooking} onClose={() => setSendFormOpen(false)} />}
       <div className="wb-cal-layout">
       <div className="wb-panel">
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14, flexWrap: "wrap", gap: 10 }}>
@@ -3653,8 +3691,14 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
                     </div>
                   )}
                   {!minimised && b.provisional && (
-                    <div style={{ fontSize: 11, fontWeight: 700, color: "#fff", display: "flex", alignItems: "center", gap: 4, textTransform: "uppercase", letterSpacing: "0.04em" }}>
-                      <Bookmark size={12} /> Provisional — not yet confirmed
+                    <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                      <div style={{ fontSize: 11, fontWeight: 700, color: "#fff", display: "flex", alignItems: "center", gap: 4, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                        <Bookmark size={12} /> Provisional — not yet confirmed
+                      </div>
+                      <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700, color: "#fff", cursor: "pointer" }} title="Tick once the customer has confirmed — locks the day in">
+                        <input type="checkbox" checked={false} onChange={() => { if (confirm(`Customer confirmed? This locks ${b.customerName || "this booking"} in on ${fmtDate(b.date)}.`)) updateBooking(b.id, { provisional: false }); }} />
+                        Customer confirmed
+                      </label>
                     </div>
                   )}
                   {!minimised && b.noShow && (
