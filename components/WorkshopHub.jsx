@@ -1642,6 +1642,8 @@ export default function WorkshopHub() {
   // Callers always pass the row's existing id when editing (so this is a
   // true update, not a duplicate) and a freshly generated one only when
   // adding a new person for a month — see StaffWagesSection.
+  const staffWagesAuto = useMemo(() => staffWages.map((w) => (perDayRuleFor(w.name) ? { ...w, basic: basicFromRule(w.name, w.month) } : w)), [staffWages]);
+
   const upsertStaffWageFn = (wage) => withSaveState(async () => {
     setStaffWages((prev) => (prev.some((w) => w.id === wage.id) ? prev.map((w) => (w.id === wage.id ? wage : w)) : [...prev, wage]));
     await upsertStaffWage(wage);
@@ -1924,7 +1926,7 @@ export default function WorkshopHub() {
           staffStartDates={staffStartDates} setStaffStartDate={setStaffStartDateFn}
           bonusRates={bonusRates} addBonusRate={addBonusRateFn} updateBonusRate={updateBonusRateFn} updateBonusRateJobTypes={updateBonusRateJobTypesFn} removeBonusRate={removeBonusRateFn}
           addBonusAdjustment={addBonusAdjustmentFn} removeBonusAdjustment={removeBonusAdjustmentFn}
-          staffWages={staffWages} upsertStaffWage={upsertStaffWageFn} removeStaffWage={removeStaffWageFn}
+          staffWages={staffWagesAuto} upsertStaffWage={upsertStaffWageFn} removeStaffWage={removeStaffWageFn}
           fixedCosts={fixedCosts} addFixedCost={addFixedCostFn} updateFixedCost={updateFixedCostFn} removeFixedCost={removeFixedCostFn}
           plSnapshots={plSnapshots} freezePLSnapshot={freezePLSnapshotFn} unfreezePLSnapshot={unfreezePLSnapshotFn}
           bookings={bookings.filter((b) => !b.customerCancelled)} allBookings={bookings} addBooking={addBooking} removeBooking={removeBooking} updateBooking={updateBooking}
@@ -5363,10 +5365,10 @@ function AdSpendAnalysis({ bookings, jobTypes, parts, bonusRates, staffWages, se
     // report) spread evenly over its Mon–Fri days; bonus lands on the day the car is invoiced.
     // Sam is paid £75 a day and only works Thursday, Friday and Saturday, so he's
     // charged on those days instead of being spread over the month.
-    const SAM_DAY_RATE = 75;
+    const SAM_DAY_RATE = STAFF_PAY_RULES.sam.perDay;
     const wageRows = (staffWages || []).filter((w) => w.month === monthKey && !/^sam$/i.test(String(w.name || "").trim()));
     const hasSam = (staffWages || []).some((w) => w.month === monthKey && /^sam$/i.test(String(w.name || "").trim()));
-    const samDay = (iso) => hasSam && [4, 5, 6].includes(new Date(`${iso}T00:00:00`).getDay());
+    const samDay = (iso) => hasSam && STAFF_PAY_RULES.sam.weekdays.includes(new Date(`${iso}T00:00:00`).getDay());
     const monthWages = wageRows.reduce((s, w) => s + (w.basic || 0) + (w.weekendFullDays || 0) * WEEKEND_FULL_DAY_RATE + (w.weekendHalfDays || 0) * WEEKEND_HALF_DAY_RATE, 0);
     const isWeekday = (iso) => { const dow = new Date(`${iso}T00:00:00`).getDay(); return dow !== 0 && dow !== 6; };
     const weekdays = Array.from({ length: dim }, (_, i) => `${monthKey}-${pad2(i + 1)}`).filter(isWeekday).length || 1;
@@ -5553,13 +5555,18 @@ function BookingActivityCalendar({ bookings }) {
 
 // Pay rules for people whose monthly basic isn't just last month's figure —
 // used when a new month is carried forward (see StaffWagesSection).
-// Charlie: £18,500 a year, paid 1/12th a month. Sam: £75 a day, Wed/Thu/Fri
-// only, so his month is however many Wednesdays, Thursdays and Fridays it
-// contains. Everyone else just keeps the previous month's basic.
+// Charlie: £18,500 a year, paid 1/12th a month. Sam: £75 a day, Thu/Fri/Sat
+// only, so his month is however many Thursdays, Fridays and Saturdays it
+// contains — worked out automatically for every month, never typed in.
+// Everyone else just keeps the previous month's basic.
 const STAFF_PAY_RULES = {
   charlie: { annual: 18500 },
-  sam: { perDay: 75, weekdays: [3, 4, 5] },
+  sam: { perDay: 75, weekdays: [4, 5, 6] },
 };
+// Staff paid per day worked (Sam) — their basic is always counted from the
+// calendar, so the wages tab, P&L and statements can never drift from it.
+const perDayRuleFor = (name) => { const r = STAFF_PAY_RULES[String(name || "").trim().toLowerCase()]; return r && r.perDay ? r : null; };
+const perDayCountFor = (name, month) => { const r = perDayRuleFor(name); return r ? Math.round(basicFromRule(name, month) / r.perDay) : 0; };
 function basicFromRule(name, month) {
   const rule = STAFF_PAY_RULES[String(name || "").trim().toLowerCase()];
   if (!rule) return null;
@@ -5665,7 +5672,15 @@ function StaffWagesSection({ months, bonusRates, addBonusRate, updateBonusRate, 
               {monthRows.map((w) => (
                 <tr key={w.id}>
                   <td style={{ fontWeight: 600 }}>{w.name}</td>
-                  <td><input type="number" className="wb-input" style={{ width: 80 }} value={w.basic} onChange={(e) => patch(w, { basic: parseFloat(e.target.value) || 0 })} /></td>
+                  <td>
+                    {perDayRuleFor(w.name) ? (
+                      <span className="wh-mono" title={`Worked out automatically: £${perDayRuleFor(w.name).perDay} a day × the Thursdays, Fridays and Saturdays in the month`}>
+                        £{(w.basic || 0).toFixed(2)} <span style={{ fontSize: 10, color: "var(--muted)" }}>({perDayCountFor(w.name, w.month)} days × £{perDayRuleFor(w.name).perDay})</span>
+                      </span>
+                    ) : (
+                      <input type="number" className="wb-input" style={{ width: 80 }} value={w.basic} onChange={(e) => patch(w, { basic: parseFloat(e.target.value) || 0 })} />
+                    )}
+                  </td>
                   <td><input type="number" className="wb-input" style={{ width: 60 }} value={w.weekendFullDays} onChange={(e) => patch(w, { weekendFullDays: parseFloat(e.target.value) || 0 })} /></td>
                   <td><input type="number" className="wb-input" style={{ width: 60 }} value={w.weekendHalfDays} onChange={(e) => patch(w, { weekendHalfDays: parseFloat(e.target.value) || 0 })} /></td>
                   <td className="wh-mono" style={{ color: "var(--green)" }}>£{bonusShareFor(w, bonusPerPerson).toFixed(2)}</td>
