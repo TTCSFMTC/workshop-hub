@@ -5361,7 +5361,12 @@ function AdSpendAnalysis({ bookings, jobTypes, parts, bonusRates, staffWages, se
     });
     // Real wage bill for the month (basic + weekend pay, same rates as the wages
     // report) spread evenly over its Mon–Fri days; bonus lands on the day the car is invoiced.
-    const wageRows = (staffWages || []).filter((w) => w.month === monthKey);
+    // Sam is paid £75 a day and only works Thursday, Friday and Saturday, so he's
+    // charged on those days instead of being spread over the month.
+    const SAM_DAY_RATE = 75;
+    const wageRows = (staffWages || []).filter((w) => w.month === monthKey && !/^sam$/i.test(String(w.name || "").trim()));
+    const hasSam = (staffWages || []).some((w) => w.month === monthKey && /^sam$/i.test(String(w.name || "").trim()));
+    const samDay = (iso) => hasSam && [4, 5, 6].includes(new Date(`${iso}T00:00:00`).getDay());
     const monthWages = wageRows.reduce((s, w) => s + (w.basic || 0) + (w.weekendFullDays || 0) * WEEKEND_FULL_DAY_RATE + (w.weekendHalfDays || 0) * WEEKEND_HALF_DAY_RATE, 0);
     const isWeekday = (iso) => { const dow = new Date(`${iso}T00:00:00`).getDay(); return dow !== 0 && dow !== 6; };
     const weekdays = Array.from({ length: dim }, (_, i) => `${monthKey}-${pad2(i + 1)}`).filter(isWeekday).length || 1;
@@ -5377,7 +5382,7 @@ function AdSpendAnalysis({ bookings, jobTypes, parts, bonusRates, staffWages, se
       const t = takenBy[date] || { take: 0, profit: 0, count: 0 };
       const spend = spendBy[date] || 0;
       const future = date > today;
-      const basic = isWeekday(date) ? monthWages / weekdays : 0;
+      const basic = (isWeekday(date) ? monthWages / weekdays : 0) + (samDay(date) ? SAM_DAY_RATE : 0);
       const bonus = bonusBy[date] || 0;
       return { date, day: i + 1, future, spend, take: t.take, profit: t.profit, count: t.count,
         basic, bonus, labour: basic + bonus, afterLabour: t.profit - (basic + bonus),
