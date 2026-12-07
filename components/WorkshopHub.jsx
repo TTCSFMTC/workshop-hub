@@ -3071,6 +3071,20 @@ const REBUILD_PURPLE = "#a23dff";
 // calendar chip only (not the whole job, not the later days).
 const INGENIUM_GREEN = "#39ff14";
 const isIngeniumBooking = (b, jobTypes) => [b.jobTypeId, ...(b.extraJobTypeIds || [])].some((id) => /ingenium/i.test(jobTypes.find((j) => j.id === id)?.name || ""));
+// Rough "how long does this take" for booking customers in — shown only on the
+// calendar's "New customers in" view. Matched on the job type name; rebuilds
+// (loads of scope) and anything not listed get no estimate.
+function jobTimeEstimate(jt) {
+  const n = jt?.name || "";
+  if (!n || /rebuild/i.test(n)) return null;
+  if (/ecoboost/i.test(n) && /oil light/i.test(n)) return "1½ days";
+  if (/ecoboost/i.test(n) && !/oil pump/i.test(n)) return "1 day";
+  if (/ecoblue/i.test(n)) return "5 hrs";
+  if (/pure\s?tech/i.test(n)) return "4 hrs";
+  if (/^nissan/i.test(n) && !/service/i.test(n)) return "4 hrs";
+  if (/\bjlr\b|ingenium/i.test(n)) return "4 hrs";
+  return null;
+}
 const isRebuildBooking = (b, jobTypes) => [b.jobTypeId, ...(b.extraJobTypeIds || [])].some((id) => /rebuild/i.test(jobTypes.find((j) => j.id === id)?.name || ""));
 
 function bookingStatus(b) {
@@ -3608,6 +3622,7 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
                       <strong>{b.customerName || "Booking"}</strong>
                       <span>{[b.reg, b.vehicleModel].filter(Boolean).join(" · ") || "car not recorded"}</span>
                       <span style={{ color: "var(--text)" }}>{jtNameOf(b.jobTypeId) || "Job not set"}{extra > 0 ? ` +${extra}` : ""} · {b.days || 1}d</span>
+                      {jobTimeEstimate(jobTypes.find((j) => j.id === b.jobTypeId)) && <span style={{ color: "var(--amber2)", fontWeight: 700 }}>Est. {jobTimeEstimate(jobTypes.find((j) => j.id === b.jobTypeId))}</span>}
                       <PartsArrivedControl booking={b} autoIn={!!autoPartsIn?.has(b.id)} updateBooking={updateBooking} addBookingExtraCost={addBookingExtraCost} removeBookingExtraCost={removeBookingExtraCost} />
                     </div>
                   );
@@ -3780,6 +3795,9 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
                 <div style={{ fontSize: 11, color: "var(--amber2)", marginTop: 2 }}>
                   {jt?.name || "—"}{extraJts.length > 0 && ` + ${extraJts.map((e) => e.name).join(" + ")}`}
                 </div>
+                )}
+                {!minimised && newInOnly && jobTimeEstimate(jt) && (
+                <div style={{ fontSize: 12, fontWeight: 700, color: "var(--amber2)", marginTop: 2 }}>Est. time: {jobTimeEstimate(jt)}</div>
                 )}
                 {!minimised && b.paymentMethod && (
                   // Deliberately shown up front, not tucked inside the collapsible
