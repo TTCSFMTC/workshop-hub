@@ -5557,13 +5557,13 @@ function BookingActivityCalendar({ bookings }) {
 // than typed in. `from` = first month the rule applies (earlier months keep
 // whatever was entered then).
 // Ernesto & Ervin: £36,000 a year, which nets out at £2,250 a month.
-// Mili: £28,000 a year, which takes home £1,800 a month. Charlie: £18,500 a year, 1/12th a month.
+// Mili: £28,000 a year, which takes home £1,800 a month. Charlie: £18,500 a year, about £1,350 a month take-home (approximate).
 // Sam: £75 a day, Thu/Fri/Sat only, so his month is however many Thursdays,
 // Fridays and Saturdays it contains (holidays are still paid).
 const STAFF_PAY_RULES = {
   ernesto: { monthly: 2250, annual: 36000, from: "2026-12" },
   ervin: { monthly: 2250, annual: 36000, from: "2026-12" },
-  charlie: { annual: 18500 },
+  charlie: { monthly: 1350, annual: 18500, from: "2026-12" },
   mili: { monthly: 1800, annual: 28000 },
   sam: { perDay: 75, weekdays: [4, 5, 6] },
 };
