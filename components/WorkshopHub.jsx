@@ -3074,16 +3074,23 @@ const isIngeniumBooking = (b, jobTypes) => [b.jobTypeId, ...(b.extraJobTypeIds |
 // Rough "how long does this take" for booking customers in — shown only on the
 // calendar's "New customers in" view. Matched on the job type name; rebuilds
 // (loads of scope) and anything not listed get no estimate.
-function jobTimeEstimate(jt) {
+const WORKSHOP_DAY_HOURS = 9; // a day is "full" once the day's drop-offs reach this
+function jobHours(jt) {
   const n = jt?.name || "";
   if (!n || /rebuild/i.test(n)) return null;
-  if (/ecoboost/i.test(n) && /oil light/i.test(n)) return "1½ days";
-  if (/ecoboost/i.test(n) && !/oil pump/i.test(n)) return "1 day";
-  if (/ecoblue/i.test(n)) return "5 hrs";
-  if (/pure\s?tech/i.test(n)) return "4 hrs";
-  if (/^nissan/i.test(n) && !/service/i.test(n)) return "4 hrs";
-  if (/\bjlr\b|ingenium/i.test(n)) return "4 hrs";
+  if (/ecoboost/i.test(n) && /oil light/i.test(n)) return 1.5 * WORKSHOP_DAY_HOURS;
+  if (/ecoboost/i.test(n) && !/oil pump/i.test(n)) return WORKSHOP_DAY_HOURS;
+  if (/ecoblue/i.test(n)) return 5;
+  if (/pure\s?tech/i.test(n)) return 4;
+  if (/^nissan/i.test(n) && !/service/i.test(n)) return 4;
+  if (/\bjlr\b|ingenium/i.test(n)) return 4;
   return null;
+}
+function jobTimeEstimate(jt) {
+  const h = jobHours(jt);
+  if (h == null) return null;
+  if (h >= WORKSHOP_DAY_HOURS) return h === WORKSHOP_DAY_HOURS ? "1 day" : `${h / WORKSHOP_DAY_HOURS === 1.5 ? "1½" : h / WORKSHOP_DAY_HOURS} days`;
+  return `${h} hrs`;
 }
 const isRebuildBooking = (b, jobTypes) => [b.jobTypeId, ...(b.extraJobTypeIds || [])].some((id) => /rebuild/i.test(jobTypes.find((j) => j.id === id)?.name || ""));
 
@@ -3610,7 +3617,20 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
                     ))}
                   </div>
                 )}
-                <div className="wb-daynum">{newInOnly ? `${new Date(`${iso}T00:00:00`).toLocaleDateString("en-GB", { weekday: "short" })} ${d}` : d}</div>
+                {newInOnly ? (() => {
+                  const hrs = dayBk.reduce((s, b) => s + (jobHours(jobTypes.find((j) => j.id === b.jobTypeId)) || 0), 0);
+                  const full = hrs >= WORKSHOP_DAY_HOURS;
+                  const col = full ? "#e2574c" : "#3db86a";
+                  const hrsLabel = `${Math.round(hrs * 10) / 10}`;
+                  return (
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }} title={`${hrsLabel} of ${WORKSHOP_DAY_HOURS} hrs booked in today${full ? " — day is full" : ""}`}>
+                      <span className="wb-daynum" style={dayBk.length > 0 ? { border: `2px solid ${col}`, borderRadius: 999, padding: "1px 8px", color: col, fontWeight: 800 } : undefined}>
+                        {`${new Date(`${iso}T00:00:00`).toLocaleDateString("en-GB", { weekday: "short" })} ${d}`}
+                      </span>
+                      {dayBk.length > 0 && <span style={{ fontSize: 11, fontWeight: 700, color: col }}>{hrsLabel}/{WORKSHOP_DAY_HOURS} hrs</span>}
+                    </div>
+                  );
+                })() : <div className="wb-daynum">{d}</div>}
                 {newInOnly && dayBk.map((b) => {
                   const extra = (b.extraJobTypeIds || []).length;
                   return (
