@@ -3084,6 +3084,8 @@ function jobHours(jt) {
   if (/pure\s?tech/i.test(n)) return 4;
   if (/^nissan/i.test(n) && !/service/i.test(n)) return 4;
   if (/\bjlr\b|ingenium/i.test(n)) return 4;
+  // Every other timing belt / chain / wet belt job (VAG, Vauxhall, Peugeot, Hyundai, Renault, Toyota, Fiat…)
+  if (/timing|chain|\bbelt\b/i.test(n)) return 4;
   return null;
 }
 function jobTimeEstimate(jt) {
