@@ -5352,7 +5352,7 @@ function AdSpendAnalysis({ bookings, jobTypes, parts, bonusRates, staffWages, se
     (adSpend || []).forEach((r) => { spendBy[r.date] = (spendBy[r.date] || 0) + (r.spend || 0); });
     const takenBy = {};
     bookings.forEach((b) => {
-      if (!b.createdAt || b.customerCancelled || !(b.jobValue > 0)) return;
+      if (!b.createdAt || b.customerCancelled || b.provisional || !(b.jobValue > 0)) return; // provisional holds aren't orders yet
       const d = ukDay(b.createdAt);
       if (d.slice(0, 7) !== monthKey) return;
       const t = (takenBy[d] ||= { take: 0, profit: 0, count: 0 });
