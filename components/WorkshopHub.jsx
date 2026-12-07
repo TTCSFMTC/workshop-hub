@@ -16,7 +16,7 @@ import { offerPrice } from "@/lib/offers";
 import {
   fetchAll, fetchParts, fetchJobTypes, fetchBookings, fetchJobCards, fetchJobApprovals, fetchSettings, fetchPriceHistory, fetchStockBatches, fetchBrands, fetchHolidays, fetchBonusRates, fetchStaffWages, fetchFixedCosts, fetchAuditLog, insertAuditLog,
   insertPart, updatePart, deletePart, insertJobType, renameJobType, updateJobTypeColor, updateJobTypeBrand, updateJobTypeStandardPrice, updateJobTypeLabourHours, updateJobTypePublicBookable, updateJobTypeInvoiceDescription, deleteJobType, insertBrand, deleteBrand, renameBrand, addBomLine, updateBomLine, removeBomLine,
-  insertHoliday, deleteHoliday, updateHolidayPaid, fetchWeeklyPartsOrdered, setWeeklyPartOrdered, fetchSickness, insertSickness, deleteSickness, fetchLateness, insertLateness, deleteLateness, fetchStaffStartDates, upsertStaffStartDate, deleteStaffStartDate,
+  insertHoliday, deleteHoliday, updateHolidayPaid, fetchWeeklyPartsOrdered, setWeeklyPartOrdered, fetchSickness, insertSickness, deleteSickness, fetchLateness, insertLateness, deleteLateness, fetchAdSpend, fetchStaffStartDates, upsertStaffStartDate, deleteStaffStartDate,
   insertBonusRate, updateBonusRate, updateBonusRateJobTypes, deleteBonusRate, insertBonusAdjustment, deleteBonusAdjustment, upsertStaffWage, deleteStaffWage,
   insertFixedCost, updateFixedCost, deleteFixedCost,
   fetchPLSnapshots, upsertPLSnapshot, deletePLSnapshot,
@@ -2359,7 +2359,7 @@ function OfficeMode({
         )}
         {tab === "forecast" && (
           <ProfitabilityGate>
-            <ForecastTab bookings={bookings} jobTypes={jobTypes} settings={settings} onOpenBooking={openBookingOnCalendar} />
+            <ForecastTab bookings={bookings} jobTypes={jobTypes} parts={parts} settings={settings} onOpenBooking={openBookingOnCalendar} />
           </ProfitabilityGate>
         )}
         {tab === "monthly" && (
@@ -4951,7 +4951,9 @@ function ProfitabilityGate({ children }) {
   );
 }
 
-function ForecastTab({ bookings, jobTypes, settings, onOpenBooking }) {
+function ForecastTab({ bookings, jobTypes, parts, settings, onOpenBooking }) {
+  const [adSpend, setAdSpend] = useState(null);
+  useEffect(() => { fetchAdSpend().then(setAdSpend).catch(() => setAdSpend([])); }, []);
   const monthlyTarget = settings.monthlyTarget || 40000;
   const workingDaysPerMonth = settings.workingDaysPerMonth || 25;
   const dailyTarget = workingDaysPerMonth > 0 ? monthlyTarget / workingDaysPerMonth : 0;
@@ -5124,6 +5126,10 @@ function ForecastTab({ bookings, jobTypes, settings, onOpenBooking }) {
         </div>
       </div>
 
+      <MonthPaceComparison bookings={bookings} />
+
+      <AdSpendAnalysis bookings={bookings} jobTypes={jobTypes} parts={parts} settings={settings} adSpend={adSpend} />
+
       <BookingActivityCalendar bookings={bookings} />
 
       <div className="wb-panel">
@@ -5188,6 +5194,231 @@ function ForecastTab({ bookings, jobTypes, settings, onOpenBooking }) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+
+// ---- Forecast: same point last month + ad spend ---------------------------
+const ukDay = (ms) => new Date(ms).toLocaleDateString("en-CA", { timeZone: "Europe/London" }); // YYYY-MM-DD
+const pad2 = (n) => String(n).padStart(2, "0");
+const daysInMonthKey = (key) => { const [y, m] = key.split("-").map(Number); return new Date(y, m, 0).getDate(); };
+const prevMonthKey = (key) => { const [y, m] = key.split("-").map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${pad2(m - 1)}`; };
+const nextMonthKey = (key) => { const [y, m] = key.split("-").map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${pad2(m + 1)}`; };
+const monthLabelOf = (key) => new Date(`${key}-01T00:00:00`).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
+const gbp0 = (n) => `£${Math.round(n).toLocaleString("en-GB")}`;
+
+// Plain SVG line chart (no chart library in the app). series: [{ label, color, values: [number|null per x] }]
+function LineChart({ series, xLabels, height = 220, yFormat = (v) => String(Math.round(v)), markIndex = null }) {
+  const W = 680, H = height, padL = 52, padR = 12, padT = 12, padB = 24;
+  const n = xLabels.length;
+  const all = series.flatMap((s) => s.values).filter((v) => v != null && isFinite(v));
+  const rawMax = Math.max(1, ...all);
+  const mag = Math.pow(10, Math.floor(Math.log10(rawMax)));
+  const maxY = Math.ceil(rawMax / mag * 2) / 2 * mag || 1;
+  const x = (i) => padL + (n > 1 ? (i * (W - padL - padR)) / (n - 1) : 0);
+  const y = (v) => padT + (H - padT - padB) * (1 - v / maxY);
+  const step = Math.max(1, Math.ceil(n / 12));
+  const pathFor = (values) => {
+    let d = "", pen = false;
+    values.forEach((v, i) => {
+      if (v == null || !isFinite(v)) { pen = false; return; }
+      d += `${pen ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)} `; pen = true;
+    });
+    return d;
+  };
+  return (
+    <div>
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block" }}>
+        {[0, 0.25, 0.5, 0.75, 1].map((f) => (
+          <g key={f}>
+            <line x1={padL} x2={W - padR} y1={y(maxY * f)} y2={y(maxY * f)} stroke="var(--line)" strokeWidth="1" />
+            <text x={padL - 6} y={y(maxY * f) + 4} textAnchor="end" fontSize="10" fill="var(--muted)">{yFormat(maxY * f)}</text>
+          </g>
+        ))}
+        {xLabels.map((l, i) => (i % step === 0 || i === n - 1) && (
+          <text key={i} x={x(i)} y={H - 6} textAnchor="middle" fontSize="10" fill="var(--muted)">{l}</text>
+        ))}
+        {markIndex != null && <line x1={x(markIndex)} x2={x(markIndex)} y1={padT} y2={H - padB} stroke="var(--muted)" strokeDasharray="4 3" strokeWidth="1" />}
+        {series.map((s) => (
+          <g key={s.label}>
+            <path d={pathFor(s.values)} fill="none" stroke={s.color} strokeWidth="2" strokeLinejoin="round" strokeDasharray={s.dashed ? "5 4" : undefined} />
+            {s.values.map((v, i) => v != null && isFinite(v) && n <= 40 ? <circle key={i} cx={x(i)} cy={y(v)} r="2.2" fill={s.color} /> : null)}
+          </g>
+        ))}
+      </svg>
+      <div style={{ display: "flex", gap: 14, flexWrap: "wrap", fontSize: 11, color: "var(--muted)", marginTop: 4 }}>
+        {series.map((s) => <span key={s.label}><span style={{ color: s.color, fontWeight: 800 }}>━</span> {s.label}</span>)}
+      </div>
+    </div>
+  );
+}
+
+// Where the books stood at the same day of the month last month. A job counts
+// towards the month it finishes in (same rule as the forecast below) and is
+// counted from the day it was TAKEN (created), so "day 7 last month" is what
+// was already on the books by then — not what was added later.
+function MonthPaceComparison({ bookings }) {
+  const today = todayISO();
+  const curKey = today.slice(0, 7);
+  const prevKey = prevMonthKey(curKey);
+  const N = Number(today.slice(8, 10));
+  const data = useMemo(() => {
+    const finishKeyOf = (b) => (b.completed && b.completedAt ? new Date(b.completedAt).toISOString().slice(0, 10) : lastWorkingDay(b.date, b.days)).slice(0, 7);
+    const build = (key) => {
+      const rows = bookings.filter((b) => b.date && !b.customerCancelled && finishKeyOf(b) === key && b.createdAt)
+        .map((b) => ({ value: b.jobValue || 0, taken: ukDay(b.createdAt), done: b.completed && b.completedAt ? ukDay(b.completedAt) : null }));
+      const dim = daysInMonthKey(key);
+      const upTo = (d) => `${key}-${pad2(Math.min(d, dim))}`;
+      const cum = Array.from({ length: dim }, (_, i) => rows.filter((r) => r.taken <= upTo(i + 1)).reduce((s, r) => s + r.value, 0));
+      const at = rows.filter((r) => r.taken <= upTo(N));
+      const collected = rows.filter((r) => r.done && r.done <= upTo(N));
+      return {
+        dim, cum, bookedValue: at.reduce((s, r) => s + r.value, 0), bookedCount: at.length,
+        collectedValue: collected.reduce((s, r) => s + r.value, 0),
+        finalValue: rows.reduce((s, r) => s + r.value, 0), finalCount: rows.length,
+      };
+    };
+    return { cur: build(curKey), prev: build(prevKey) };
+  }, [bookings, curKey, prevKey, N]);
+  const { cur, prev } = data;
+  const dim = Math.max(cur.dim, prev.dim);
+  const xLabels = Array.from({ length: dim }, (_, i) => String(i + 1));
+  const diffCard = (label, a, b, fmt) => {
+    const d = a - b;
+    return (
+      <div style={{ background: "var(--panel2)", borderRadius: 8, padding: "14px 16px", border: "1px solid var(--line)" }}>
+        <div style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--muted)", marginBottom: 6 }}>{label}</div>
+        <div className="wh-mono" style={{ fontSize: 24, fontWeight: 800 }}>{fmt(a)}</div>
+        <div style={{ fontSize: 12, marginTop: 4, color: "var(--muted)" }}>Day {N} last month: <strong style={{ color: "var(--text)" }}>{fmt(b)}</strong></div>
+        <div style={{ fontSize: 12, marginTop: 2, color: d >= 0 ? "var(--green)" : "var(--red)", fontWeight: 700 }}>
+          {d >= 0 ? "▲" : "▼"} {fmt(Math.abs(d))} {d >= 0 ? "ahead" : "behind"}{b > 0 ? ` (${d >= 0 ? "+" : "-"}${Math.abs(Math.round((d / b) * 100))}%)` : ""}
+        </div>
+      </div>
+    );
+  };
+  return (
+    <div className="wb-panel">
+      <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 4, display: "flex", alignItems: "center", gap: 8 }}>
+        <TrendingUp size={16} color="var(--amber)" /> Booked in — day {N} of {monthLabelOf(curKey)} vs the same point in {monthLabelOf(prevKey)}
+      </div>
+      <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 14 }}>
+        What was already on the books for each month by day {N} (counted from the day each job was taken). {monthLabelOf(prevKey)} finished on {gbp0(prev.finalValue)} across {prev.finalCount} job{prev.finalCount === 1 ? "" : "s"}.
+        Cancelled jobs are left out of both months.
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12, marginBottom: 16 }}>
+        {diffCard("Booked-in value", cur.bookedValue, prev.bookedValue, gbp0)}
+        {diffCard("Jobs booked in", cur.bookedCount, prev.bookedCount, (v) => String(v))}
+        {diffCard("Collected value", cur.collectedValue, prev.collectedValue, gbp0)}
+      </div>
+      <LineChart
+        xLabels={xLabels} yFormat={(v) => gbp0(v)} markIndex={N - 1}
+        series={[
+          { label: `${monthLabelOf(curKey)} (booked-in £, cumulative)`, color: "#f5a524", values: Array.from({ length: dim }, (_, i) => (i < N && i < cur.dim ? cur.cum[i] : null)) },
+          { label: `${monthLabelOf(prevKey)}`, color: "#6ea8fe", dashed: true, values: Array.from({ length: dim }, (_, i) => (i < prev.dim ? prev.cum[i] : null)) },
+        ]}
+      />
+    </div>
+  );
+}
+
+// Daily ad spend against what was actually taken each day. "Order take" is the
+// value of the bookings taken (created) that day — all of them, not only ones
+// that came from ads — and profit is the same per-booking profit used on the
+// Profitability tab (after parts, labour, transport and extra costs).
+function AdSpendAnalysis({ bookings, jobTypes, parts, settings, adSpend }) {
+  const today = todayISO();
+  const [monthKey, setMonthKey] = useState(today.slice(0, 7));
+  const days = useMemo(() => {
+    const dim = daysInMonthKey(monthKey);
+    const spendBy = {};
+    (adSpend || []).forEach((r) => { spendBy[r.date] = (spendBy[r.date] || 0) + (r.spend || 0); });
+    const takenBy = {};
+    bookings.forEach((b) => {
+      if (!b.createdAt || b.customerCancelled || !(b.jobValue > 0)) return;
+      const d = ukDay(b.createdAt);
+      if (d.slice(0, 7) !== monthKey) return;
+      const t = (takenBy[d] ||= { take: 0, profit: 0, count: 0 });
+      t.take += b.jobValue;
+      t.profit += bookingProfit(b, jobTypes, parts, settings).profit;
+      t.count += 1;
+    });
+    return Array.from({ length: dim }, (_, i) => {
+      const date = `${monthKey}-${pad2(i + 1)}`;
+      const t = takenBy[date] || { take: 0, profit: 0, count: 0 };
+      const spend = spendBy[date] || 0;
+      const future = date > today;
+      return { date, day: i + 1, future, spend, take: t.take, profit: t.profit, count: t.count,
+        pct: spend > 0 && t.profit > 0 ? (spend / t.profit) * 100 : null,
+        roas: spend > 0 ? t.take / spend : null };
+    });
+  }, [bookings, jobTypes, parts, settings, adSpend, monthKey, today]);
+  const upToToday = days.filter((d) => !d.future);
+  const tot = upToToday.reduce((a, d) => ({ spend: a.spend + d.spend, take: a.take + d.take, profit: a.profit + d.profit, count: a.count + d.count }), { spend: 0, take: 0, profit: 0, count: 0 });
+  const latest = (adSpend || []).reduce((m, r) => (r.date > m ? r.date : m), "");
+  const xLabels = days.map((d) => String(d.day));
+  const val = (d, k) => (d.future ? null : d[k]);
+  return (
+    <div className="wb-panel">
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10, marginBottom: 4 }}>
+        <div style={{ fontWeight: 700, fontSize: 15, display: "flex", alignItems: "center", gap: 8 }}>
+          <PoundSterling size={16} color="var(--amber)" /> Advertising spend vs order take — {monthLabelOf(monthKey)}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <button className="wb-btn-ghost" onClick={() => setMonthKey(prevMonthKey(monthKey))}><ChevronLeft size={14} /></button>
+          <button className="wb-btn-ghost" onClick={() => setMonthKey(nextMonthKey(monthKey))} disabled={monthKey >= today.slice(0, 7)}><ChevronRight size={14} /></button>
+        </div>
+      </div>
+      <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 14 }}>
+        Meta (Facebook / Instagram) spend per day. Order take = bookings taken that day (all sources); profit = their profit after parts, labour and costs.
+        {latest ? ` Spend data runs up to ${fmtDate(latest)}.` : adSpend === null ? " Loading spend…" : " No ad spend recorded yet."}
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginBottom: 16 }}>
+        {[
+          ["Ad spend", gbp0(tot.spend), "var(--text)"],
+          ["Order take", gbp0(tot.take), "var(--text)"],
+          ["Profit on orders", gbp0(tot.profit), "var(--green)"],
+          ["Spend as % of profit", tot.profit > 0 && tot.spend > 0 ? `${((tot.spend / tot.profit) * 100).toFixed(0)}%` : "—", "var(--amber2)"],
+          ["Order take per £1 spent", tot.spend > 0 ? `£${(tot.take / tot.spend).toFixed(2)}` : "—", "var(--text)"],
+        ].map(([label, v, color]) => (
+          <div key={label} style={{ background: "var(--panel2)", borderRadius: 8, padding: "10px 12px", border: "1px solid var(--line)" }}>
+            <div style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--muted)", marginBottom: 4 }}>{label}</div>
+            <div className="wh-mono" style={{ fontSize: 20, fontWeight: 800, color }}>{v}</div>
+          </div>
+        ))}
+      </div>
+      <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 4 }}>Daily spend, order take and profit</div>
+      <LineChart
+        xLabels={xLabels} yFormat={(v) => gbp0(v)}
+        series={[
+          { label: "Ad spend", color: "#e2574c", values: days.map((d) => val(d, "spend")) },
+          { label: "Order take", color: "#f5a524", values: days.map((d) => val(d, "take")) },
+          { label: "Profit on orders", color: "#3db86a", values: days.map((d) => val(d, "profit")) },
+        ]}
+      />
+      <div style={{ fontSize: 12, fontWeight: 700, margin: "16px 0 4px" }}>Spend as a % of that day's profit <span style={{ fontWeight: 400, color: "var(--muted)" }}>(lower is better — gaps are days with no profit or no spend)</span></div>
+      <LineChart
+        xLabels={xLabels} yFormat={(v) => `${Math.round(v)}%`}
+        series={[{ label: "Spend as % of profit", color: "#a78bfa", values: days.map((d) => (d.future ? null : d.pct)) }]}
+      />
+      <div style={{ overflowX: "auto", marginTop: 16, maxHeight: 360, overflowY: "auto" }}>
+        <table className="wb-table" style={{ width: "100%", fontSize: 12 }}>
+          <thead><tr><th>Day</th><th style={{ textAlign: "right" }}>Ad spend</th><th style={{ textAlign: "right" }}>Jobs taken</th><th style={{ textAlign: "right" }}>Order take</th><th style={{ textAlign: "right" }}>Profit</th><th style={{ textAlign: "right" }}>Spend % of profit</th><th style={{ textAlign: "right" }}>Take per £1</th></tr></thead>
+          <tbody>
+            {upToToday.map((d) => (
+              <tr key={d.date}>
+                <td>{new Date(`${d.date}T00:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}</td>
+                <td className="wh-mono" style={{ textAlign: "right" }}>{d.spend ? `£${d.spend.toFixed(2)}` : "—"}</td>
+                <td className="wh-mono" style={{ textAlign: "right" }}>{d.count || "—"}</td>
+                <td className="wh-mono" style={{ textAlign: "right" }}>{d.take ? gbp0(d.take) : "—"}</td>
+                <td className="wh-mono" style={{ textAlign: "right", color: d.profit < 0 ? "var(--red)" : undefined }}>{d.take ? gbp0(d.profit) : "—"}</td>
+                <td className="wh-mono" style={{ textAlign: "right" }}>{d.pct != null ? `${d.pct.toFixed(0)}%` : "—"}</td>
+                <td className="wh-mono" style={{ textAlign: "right" }}>{d.roas != null ? `£${d.roas.toFixed(2)}` : "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
