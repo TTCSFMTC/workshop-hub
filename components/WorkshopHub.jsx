@@ -2416,6 +2416,8 @@ function OfficeMode({
           } : undefined}
           onClose={() => { setShowNewBooking(false); setEditingBooking(null); setAcceptingRequest(null); }}
           onSave={(b) => {
+            const warn = workloadWarning(bookings, jobTypes, { ...b, id: editingBooking?.id || "__new" });
+            if (warn && !window.confirm(`${warn}\n\nBook it anyway?`)) return;
             if (editingBooking) {
               updateBooking(editingBooking.id, b);
             } else {
@@ -3136,6 +3138,46 @@ function LabourTimePrompt({ jt, onSave, onClose }) {
 }
 const isRebuildBooking = (b, jobTypes) => [b.jobTypeId, ...(b.extraJobTypeIds || [])].some((id) => /rebuild/i.test(jobTypes.find((j) => j.id === id)?.name || ""));
 
+// ---- Workload per person -------------------------------------------------
+// Ervin does the engine rebuilds, Mili (Abdullah) does the Ford EcoBoost jobs,
+// Ernesto and Charlie share everything else. Limits are easy to change here.
+const WORKLOAD_LIMITS = { ervinRebuilds: 3, miliHours: WORKSHOP_DAY_HOURS, teamHours: 2 * WORKSHOP_DAY_HOURS };
+const isEcoboostBooking = (b, jobTypes) => /ecoboost/i.test(jobTypes.find((j) => j.id === b.jobTypeId)?.name || "");
+const workloadOwner = (b, jobTypes) => (isRebuildBooking(b, jobTypes) ? "ervin" : isEcoboostBooking(b, jobTypes) ? "mili" : "team");
+const bookingJobHours = (b, jobTypes) => jobHours(jobTypes.find((j) => j.id === b.jobTypeId)) || 0;
+// What each group has on a given day. Rebuilds count once for every day they're
+// on (they run for days); hours count on the drop-off day. Provisional holds
+// count too — they're holding the slot. Pass `candidate` to see the day as it
+// would be with that booking added (or edited, if it has an existing id).
+function dayWorkload(bookings, iso, jobTypes, candidate) {
+  const list = candidate ? [...bookings.filter((b) => b.id !== candidate.id), candidate] : bookings;
+  const w = { ervin: 0, mili: 0, team: 0 };
+  list.forEach((b) => {
+    if (b.customerCancelled || b.noShow) return;
+    const owner = workloadOwner(b, jobTypes);
+    if (owner === "ervin") { if (bookingDates(b).includes(iso)) w.ervin += 1; }
+    else if (b.date === iso) w[owner] += bookingJobHours(b, jobTypes);
+  });
+  w.full = w.ervin >= WORKLOAD_LIMITS.ervinRebuilds || w.mili >= WORKLOAD_LIMITS.miliHours || w.team >= WORKLOAD_LIMITS.teamHours;
+  return w;
+}
+// Plain-English warning if saving `candidate` would push someone over their
+// limit on any of its days; null when it's fine. A single job that is bigger
+// than a day on its own (e.g. 1½-day oil-light job) doesn't warn by itself.
+function workloadWarning(bookings, jobTypes, candidate) {
+  const owner = workloadOwner(candidate, jobTypes);
+  const L = WORKLOAD_LIMITS;
+  const days = owner === "ervin" ? bookingDates(candidate) : [candidate.date];
+  for (const iso of days) {
+    const before = dayWorkload(bookings, iso, jobTypes, { ...candidate, id: candidate.id, customerCancelled: true });
+    const after = dayWorkload(bookings, iso, jobTypes, candidate);
+    if (owner === "ervin" && after.ervin > L.ervinRebuilds) return `Ervin would have ${after.ervin} rebuilds on at once on ${fmtDate(iso)} (his limit is ${L.ervinRebuilds}).`;
+    if (owner === "mili" && before.mili > 0 && after.mili > L.miliHours) return `Mili already has ${before.mili} hrs of EcoBoost work on ${fmtDate(iso)} — this takes him to ${after.mili} hrs (a day is ${L.miliHours}).`;
+    if (owner === "team" && before.team > 0 && after.team > L.teamHours) return `Ernesto and Charlie already have ${before.team} hrs on ${fmtDate(iso)} — this takes them to ${after.team} hrs (a day for two is ${L.teamHours}).`;
+  }
+  return null;
+}
+
 function bookingStatus(b) {
   if (b.completed) return { color: "var(--green)", label: "Collected" };
   if (b.workshopCompleted) return { color: "#ffb84d", label: "Workshop completed" };
@@ -3628,6 +3670,29 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
             <button className="wb-btn-ghost" onClick={() => setMonthCursor(new Date(year, month + 1, 1))}><ChevronRight size={14} /></button>
           </div>
         </div>
+        {newInOnly && (() => {
+          const L = WORKLOAD_LIMITS;
+          const today = todayISO();
+          const live = (b) => !b.customerCancelled && !b.noShow && !b.completed && !b.workshopCompleted;
+          const rebuildsOn = bookings.filter((b) => live(b) && isRebuildBooking(b, jobTypes));
+          const ahead = (owner) => bookings.filter((b) => live(b) && b.date >= today && workloadOwner(b, jobTypes) === owner);
+          const sumH = (list) => Math.round(list.reduce((s, b) => s + bookingJobHours(b, jobTypes), 0) * 10) / 10;
+          const miliJobs = ahead("mili"), teamJobs = ahead("team");
+          const pill = (bad) => ({ border: `1px solid ${bad ? "#e2574c" : "var(--line)"}`, color: bad ? "#e2574c" : "var(--text)", borderRadius: 6, padding: "4px 9px", fontSize: 12 });
+          return (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+              <span style={pill(rebuildsOn.length >= L.ervinRebuilds)} title={rebuildsOn.map((b) => `${b.customerName || "Booking"} ${b.reg || ""}`).join("\n") || "No open rebuilds"}>
+                <strong>Ervin</strong> · {rebuildsOn.length} rebuild{rebuildsOn.length === 1 ? "" : "s"} open (max {L.ervinRebuilds})
+              </span>
+              <span style={pill(false)} title={miliJobs.map((b) => `${fmtDate(b.date)} ${b.customerName || "Booking"}`).join("\n") || "No EcoBoost jobs booked"}>
+                <strong>Mili</strong> · {miliJobs.length} EcoBoost job{miliJobs.length === 1 ? "" : "s"} booked · {sumH(miliJobs)} hrs
+              </span>
+              <span style={pill(false)} title={teamJobs.map((b) => `${fmtDate(b.date)} ${b.customerName || "Booking"}`).join("\n") || "Nothing booked"}>
+                <strong>Ernesto &amp; Charlie</strong> · {teamJobs.length} job{teamJobs.length === 1 ? "" : "s"} booked · {sumH(teamJobs)} hrs
+              </span>
+            </div>
+          );
+        })()}
         {newInOnly && (
           <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 10 }}>
             <strong style={{ color: "#2979ff" }}>{newInThisMonth}</strong> new customer{newInThisMonth !== 1 ? "s" : ""} in this month — showing only the day each car is dropped off. <span style={{ color: "var(--red)", fontWeight: 700 }}>Red border</span> = job completed.
@@ -3660,16 +3725,23 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
                   </div>
                 )}
                 {newInOnly ? (() => {
-                  const hrs = dayBk.reduce((s, b) => s + (jobHours(jobTypes.find((j) => j.id === b.jobTypeId)) || 0), 0);
-                  const full = hrs >= WORKSHOP_DAY_HOURS;
-                  const col = full ? "#e2574c" : "#3db86a";
-                  const hrsLabel = `${Math.round(hrs * 10) / 10}`;
+                  const wl = dayWorkload(bookings, iso, jobTypes);
+                  const L = WORKLOAD_LIMITS;
+                  const col = wl.full ? "#e2574c" : "#3db86a";
+                  const r1 = (n) => Math.round(n * 10) / 10;
+                  const chip = (label, val, max, unit) => val > 0 && (
+                    <span style={{ fontSize: 10, fontWeight: 700, color: val >= max ? "#e2574c" : "#3db86a" }}>{label} {r1(val)}/{max}{unit}</span>
+                  );
                   return (
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }} title={`${hrsLabel} of ${WORKSHOP_DAY_HOURS} hrs booked in today${full ? " — day is full" : ""}`}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }} title={`Ervin ${wl.ervin}/${L.ervinRebuilds} rebuilds · Mili ${r1(wl.mili)}/${L.miliHours} hrs · Ernesto & Charlie ${r1(wl.team)}/${L.teamHours} hrs${wl.full ? " — day is full" : ""}`}>
                       <span className="wb-daynum" style={dayBk.length > 0 ? { border: `2px solid ${col}`, borderRadius: 999, padding: "1px 8px", color: col, fontWeight: 800 } : undefined}>
                         {`${new Date(`${iso}T00:00:00`).toLocaleDateString("en-GB", { weekday: "short" })} ${d}`}
                       </span>
-                      {dayBk.length > 0 && <span style={{ fontSize: 11, fontWeight: 700, color: col }}>{hrsLabel}/{WORKSHOP_DAY_HOURS} hrs</span>}
+                      {dayBk.length > 0 && (<>
+                        {chip("Ervin", wl.ervin, L.ervinRebuilds, "")}
+                        {chip("Mili", wl.mili, L.miliHours, "h")}
+                        {chip("E+C", wl.team, L.teamHours, "h")}
+                      </>)}
                     </div>
                   );
                 })() : <div className="wb-daynum">{d}</div>}
