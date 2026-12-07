@@ -1642,7 +1642,7 @@ export default function WorkshopHub() {
   // Callers always pass the row's existing id when editing (so this is a
   // true update, not a duplicate) and a freshly generated one only when
   // adding a new person for a month — see StaffWagesSection.
-  const staffWagesAuto = useMemo(() => staffWages.map((w) => (perDayRuleFor(w.name) ? { ...w, basic: basicFromRule(w.name, w.month) } : w)), [staffWages]);
+  const staffWagesAuto = useMemo(() => staffWages.map((w) => (basicFromRule(w.name, w.month) != null ? { ...w, basic: basicFromRule(w.name, w.month) } : w)), [staffWages]);
 
   const upsertStaffWageFn = (wage) => withSaveState(async () => {
     setStaffWages((prev) => (prev.some((w) => w.id === wage.id) ? prev.map((w) => (w.id === wage.id ? wage : w)) : [...prev, wage]));
@@ -5553,23 +5553,25 @@ function BookingActivityCalendar({ bookings }) {
   );
 }
 
-// Pay rules for people whose monthly basic isn't just last month's figure —
-// used when a new month is carried forward (see StaffWagesSection).
-// Charlie: £18,500 a year, paid 1/12th a month. Sam: £75 a day, Thu/Fri/Sat
-// only, so his month is however many Thursdays, Fridays and Saturdays it
-// contains — worked out automatically for every month, never typed in.
-// Everyone else just keeps the previous month's basic.
+// Pay rules: people whose monthly basic is worked out automatically rather
+// than typed in. `from` = first month the rule applies (earlier months keep
+// whatever was entered then).
+// Ernesto & Ervin: £36,000 a year, which nets out at £2,250 a month.
+// Charlie: £18,500 a year, 1/12th a month. Mili: £28,000 a year, 1/12th a month.
+// Sam: £75 a day, Thu/Fri/Sat only, so his month is however many Thursdays,
+// Fridays and Saturdays it contains (holidays are still paid).
 const STAFF_PAY_RULES = {
+  ernesto: { monthly: 2250, annual: 36000, from: "2026-12" },
+  ervin: { monthly: 2250, annual: 36000, from: "2026-12" },
   charlie: { annual: 18500 },
+  mili: { annual: 28000 },
   sam: { perDay: 75, weekdays: [4, 5, 6] },
 };
-// Staff paid per day worked (Sam) — their basic is always counted from the
-// calendar, so the wages tab, P&L and statements can never drift from it.
-const perDayRuleFor = (name) => { const r = STAFF_PAY_RULES[String(name || "").trim().toLowerCase()]; return r && r.perDay ? r : null; };
-const perDayCountFor = (name, month) => { const r = perDayRuleFor(name); return r ? Math.round(basicFromRule(name, month) / r.perDay) : 0; };
 function basicFromRule(name, month) {
   const rule = STAFF_PAY_RULES[String(name || "").trim().toLowerCase()];
   if (!rule) return null;
+  if (rule.from && month < rule.from) return null;
+  if (rule.monthly) return rule.monthly;
   if (rule.annual) return Math.round((rule.annual / 12) * 100) / 100;
   const [y, m] = month.split("-").map(Number);
   const daysInMonth = new Date(y, m, 0).getDate();
@@ -5577,6 +5579,13 @@ function basicFromRule(name, month) {
   for (let d = 1; d <= daysInMonth; d++) if (rule.weekdays.includes(new Date(y, m - 1, d).getDay())) n++;
   return n * rule.perDay;
 }
+// What the wages tab shows next to a rule-based basic (null = typed in by hand).
+const payRuleNote = (name, month) => {
+  const rule = STAFF_PAY_RULES[String(name || "").trim().toLowerCase()];
+  if (!rule || basicFromRule(name, month) == null) return null;
+  if (rule.perDay) return `${Math.round(basicFromRule(name, month) / rule.perDay)} days × £${rule.perDay}`;
+  return rule.monthly ? `£${rule.annual.toLocaleString("en-GB")} a year, nets £${rule.monthly.toLocaleString("en-GB")}/mo` : `£${rule.annual.toLocaleString("en-GB")} a year ÷ 12`;
+};
 
 // Staff wages & efficiency — basic + weekend days, per person per month,
 // plus one shared bonus pot for the whole team (Ernesto and Ervin are both
@@ -5673,9 +5682,9 @@ function StaffWagesSection({ months, bonusRates, addBonusRate, updateBonusRate, 
                 <tr key={w.id}>
                   <td style={{ fontWeight: 600 }}>{w.name}</td>
                   <td>
-                    {perDayRuleFor(w.name) ? (
-                      <span className="wh-mono" title={`Worked out automatically: £${perDayRuleFor(w.name).perDay} a day × the Thursdays, Fridays and Saturdays in the month`}>
-                        £{(w.basic || 0).toFixed(2)} <span style={{ fontSize: 10, color: "var(--muted)" }}>({perDayCountFor(w.name, w.month)} days × £{perDayRuleFor(w.name).perDay})</span>
+                    {payRuleNote(w.name, w.month) ? (
+                      <span className="wh-mono" title="Worked out automatically from their pay rule — not typed in">
+                        £{(w.basic || 0).toFixed(2)} <span style={{ fontSize: 10, color: "var(--muted)" }}>({payRuleNote(w.name, w.month)})</span>
                       </span>
                     ) : (
                       <input type="number" className="wb-input" style={{ width: 80 }} value={w.basic} onChange={(e) => patch(w, { basic: parseFloat(e.target.value) || 0 })} />
