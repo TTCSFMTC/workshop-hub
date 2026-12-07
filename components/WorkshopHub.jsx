@@ -2359,7 +2359,7 @@ function OfficeMode({
         )}
         {tab === "forecast" && (
           <ProfitabilityGate>
-            <ForecastTab bookings={bookings} jobTypes={jobTypes} parts={parts} settings={settings} onOpenBooking={openBookingOnCalendar} />
+            <ForecastTab bookings={bookings} jobTypes={jobTypes} parts={parts} bonusRates={bonusRates} staffWages={staffWages} settings={settings} onOpenBooking={openBookingOnCalendar} />
           </ProfitabilityGate>
         )}
         {tab === "monthly" && (
@@ -4775,7 +4775,21 @@ function JobCostBlock({ booking, jt, jobTypes, parts, settings, updateBooking, a
 // booking and rolled up by month. Unpriced bookings (no quote entered yet)
 // are left out of the totals — they're not revenue yet — but counted
 // separately so the numbers aren't silently missing jobs.
-function bookingProfit(booking, jobTypes, parts, settings) {
+// The team bonus earned on this one car: every bonus type whose job types are on
+// the booking pays its rate (same matching as the monthly bonus pot), and a
+// piston jet + thermostat on the same car pays the £75 pair rate instead of
+// £50 + £50. The pot itself is still paid out through the wages — this is just
+// charging each car with what it earns, so per-job profit is honest.
+function bookingBonus(booking, jobTypes, bonusRates) {
+  if (!bonusRates || bonusRates.length === 0) return 0;
+  const ids = new Set([booking.jobTypeId, ...(booking.extraJobTypeIds || [])].filter(Boolean));
+  const has = (br) => !!br && (br.jobTypeIds || []).some((id) => ids.has(id));
+  let total = bonusRates.reduce((sum, br) => sum + (has(br) ? (br.rate || 0) : 0), 0);
+  const { pcj, thermo } = bonusComboRates(bonusRates);
+  if (has(pcj) && has(thermo)) total += BONUS_COMBO_PAIR_RATE - ((pcj.rate || 0) + (thermo.rate || 0));
+  return total;
+}
+function bookingProfit(booking, jobTypes, parts, settings, bonusRates) {
   const jt = jobTypes.find((j) => j.id === booking.jobTypeId);
   // A manually-entered parts cost (set from the Profitability tab) always
   // wins over the auto-computed BOM total — for jobs where the recipe on
@@ -4783,8 +4797,9 @@ function bookingProfit(booking, jobTypes, parts, settings) {
   const partsCost = booking.partsCostOverride != null ? booking.partsCostOverride : partsCostForBooking(booking, jobTypes, parts);
   const jobValue = booking.jobValue || 0, labourCost = booking.labourCost || 0, transportCost = booking.transportCost || 0;
   const extraCostsTotal = (booking.extraCosts || []).reduce((sum, c) => sum + (c.amount || 0), 0);
-  const { vat, profit } = computeProfit({ jobValue, labourCost, transportCost, partsCost, extraCostsTotal, vatRegistered: settings.vatRegistered });
-  return { jt, partsCost, jobValue, labourCost, transportCost, extraCostsTotal, vat, profit };
+  const bonus = bookingBonus(booking, jobTypes, bonusRates);
+  const { vat, profit: profitBeforeBonus } = computeProfit({ jobValue, labourCost, transportCost, partsCost, extraCostsTotal, vatRegistered: settings.vatRegistered });
+  return { jt, partsCost, jobValue, labourCost, transportCost, extraCostsTotal, bonus, vat, profit: profitBeforeBonus - bonus };
 }
 
 // How many of each job type have actually been completed — main job AND
@@ -4951,7 +4966,7 @@ function ProfitabilityGate({ children }) {
   );
 }
 
-function ForecastTab({ bookings, jobTypes, parts, settings, onOpenBooking }) {
+function ForecastTab({ bookings, jobTypes, parts, bonusRates, staffWages, settings, onOpenBooking }) {
   const [adSpend, setAdSpend] = useState(null);
   useEffect(() => { fetchAdSpend().then(setAdSpend).catch(() => setAdSpend([])); }, []);
   const monthlyTarget = settings.monthlyTarget || 40000;
@@ -5128,7 +5143,7 @@ function ForecastTab({ bookings, jobTypes, parts, settings, onOpenBooking }) {
 
       <MonthPaceComparison bookings={bookings} />
 
-      <AdSpendAnalysis bookings={bookings} jobTypes={jobTypes} parts={parts} settings={settings} adSpend={adSpend} />
+      <AdSpendAnalysis bookings={bookings} jobTypes={jobTypes} parts={parts} bonusRates={bonusRates} staffWages={staffWages} settings={settings} adSpend={adSpend} />
 
       <BookingActivityCalendar bookings={bookings} />
 
@@ -5326,7 +5341,7 @@ function MonthPaceComparison({ bookings }) {
 // value of the bookings taken (created) that day — all of them, not only ones
 // that came from ads — and profit is the same per-booking profit used on the
 // Profitability tab (after parts, labour, transport and extra costs).
-function AdSpendAnalysis({ bookings, jobTypes, parts, settings, adSpend }) {
+function AdSpendAnalysis({ bookings, jobTypes, parts, bonusRates, staffWages, settings, adSpend }) {
   const today = todayISO();
   const [monthKey, setMonthKey] = useState(today.slice(0, 7));
   const days = useMemo(() => {
@@ -5340,21 +5355,38 @@ function AdSpendAnalysis({ bookings, jobTypes, parts, settings, adSpend }) {
       if (d.slice(0, 7) !== monthKey) return;
       const t = (takenBy[d] ||= { take: 0, profit: 0, count: 0 });
       t.take += b.jobValue;
-      t.profit += bookingProfit(b, jobTypes, parts, settings).profit;
+      const p = bookingProfit(b, jobTypes, parts, settings, bonusRates);
+      t.profit += p.profit + p.labourCost + p.bonus; // before labour — labour is charged per day below, not guessed per job
       t.count += 1;
+    });
+    // Real wage bill for the month (basic + weekend pay, same rates as the wages
+    // report) spread evenly over its Mon–Fri days; bonus lands on the day the car is invoiced.
+    const wageRows = (staffWages || []).filter((w) => w.month === monthKey);
+    const monthWages = wageRows.reduce((s, w) => s + (w.basic || 0) + (w.weekendFullDays || 0) * WEEKEND_FULL_DAY_RATE + (w.weekendHalfDays || 0) * WEEKEND_HALF_DAY_RATE, 0);
+    const isWeekday = (iso) => { const dow = new Date(`${iso}T00:00:00`).getDay(); return dow !== 0 && dow !== 6; };
+    const weekdays = Array.from({ length: dim }, (_, i) => `${monthKey}-${pad2(i + 1)}`).filter(isWeekday).length || 1;
+    const bonusBy = {};
+    bookings.forEach((b) => {
+      if (!b.completed || !b.completedAt || !b.zohoInvoiceId || !(b.jobValue > 0) || b.customerCancelled) return;
+      const d = ukDay(b.completedAt);
+      if (d.slice(0, 7) !== monthKey) return;
+      bonusBy[d] = (bonusBy[d] || 0) + bookingBonus(b, jobTypes, bonusRates);
     });
     return Array.from({ length: dim }, (_, i) => {
       const date = `${monthKey}-${pad2(i + 1)}`;
       const t = takenBy[date] || { take: 0, profit: 0, count: 0 };
       const spend = spendBy[date] || 0;
       const future = date > today;
+      const basic = isWeekday(date) ? monthWages / weekdays : 0;
+      const bonus = bonusBy[date] || 0;
       return { date, day: i + 1, future, spend, take: t.take, profit: t.profit, count: t.count,
+        basic, bonus, labour: basic + bonus, afterLabour: t.profit - (basic + bonus),
         pct: spend > 0 && t.profit > 0 ? (spend / t.profit) * 100 : null,
         roas: spend > 0 ? t.take / spend : null };
     });
-  }, [bookings, jobTypes, parts, settings, adSpend, monthKey, today]);
+  }, [bookings, jobTypes, parts, settings, bonusRates, staffWages, adSpend, monthKey, today]);
   const upToToday = days.filter((d) => !d.future);
-  const tot = upToToday.reduce((a, d) => ({ spend: a.spend + d.spend, take: a.take + d.take, profit: a.profit + d.profit, count: a.count + d.count }), { spend: 0, take: 0, profit: 0, count: 0 });
+  const tot = upToToday.reduce((a, d) => ({ spend: a.spend + d.spend, take: a.take + d.take, profit: a.profit + d.profit, count: a.count + d.count, labour: a.labour + d.labour, bonus: a.bonus + d.bonus }), { spend: 0, take: 0, profit: 0, count: 0, labour: 0, bonus: 0 });
   const latest = (adSpend || []).reduce((m, r) => (r.date > m ? r.date : m), "");
   const xLabels = days.map((d) => String(d.day));
   const val = (d, k) => (d.future ? null : d[k]);
@@ -5370,7 +5402,7 @@ function AdSpendAnalysis({ bookings, jobTypes, parts, settings, adSpend }) {
         </div>
       </div>
       <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 14 }}>
-        Meta (Facebook / Instagram) spend per day. Order take = bookings taken that day (all sources); profit = their profit after parts, labour and costs.
+        Meta (Facebook / Instagram) spend per day. Order take = bookings taken that day (all sources); profit = their profit after parts, transport and extra costs, before labour. Labour = that month's basic wages + weekend pay spread over the weekdays, plus the team bonus earned on cars invoiced that day.
         {latest ? ` Spend data runs up to ${fmtDate(latest)}.` : adSpend === null ? " Loading spend…" : " No ad spend recorded yet."}
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginBottom: 16 }}>
@@ -5378,6 +5410,8 @@ function AdSpendAnalysis({ bookings, jobTypes, parts, settings, adSpend }) {
           ["Ad spend", gbp0(tot.spend), "var(--text)"],
           ["Order take", gbp0(tot.take), "var(--text)"],
           ["Profit on orders", gbp0(tot.profit), "var(--green)"],
+          ["Labour (wages + bonus)", gbp0(tot.labour), "var(--text)"],
+          ["Profit after labour", gbp0(tot.profit - tot.labour), tot.profit - tot.labour >= 0 ? "var(--green)" : "var(--red)"],
           ["Spend as % of profit", tot.profit > 0 && tot.spend > 0 ? `${((tot.spend / tot.profit) * 100).toFixed(0)}%` : "—", "var(--amber2)"],
           ["Order take per £1 spent", tot.spend > 0 ? `£${(tot.take / tot.spend).toFixed(2)}` : "—", "var(--text)"],
         ].map(([label, v, color]) => (
@@ -5394,6 +5428,7 @@ function AdSpendAnalysis({ bookings, jobTypes, parts, settings, adSpend }) {
           { label: "Ad spend", color: "#e2574c", values: days.map((d) => val(d, "spend")) },
           { label: "Order take", color: "#f5a524", values: days.map((d) => val(d, "take")) },
           { label: "Profit on orders", color: "#3db86a", values: days.map((d) => val(d, "profit")) },
+          { label: "Labour cost", color: "#6ea8fe", values: days.map((d) => val(d, "labour")) },
         ]}
       />
       <div style={{ fontSize: 12, fontWeight: 700, margin: "16px 0 4px" }}>Spend as a % of that day's profit <span style={{ fontWeight: 400, color: "var(--muted)" }}>(lower is better — gaps are days with no profit or no spend)</span></div>
@@ -5403,7 +5438,7 @@ function AdSpendAnalysis({ bookings, jobTypes, parts, settings, adSpend }) {
       />
       <div style={{ overflowX: "auto", marginTop: 16, maxHeight: 360, overflowY: "auto" }}>
         <table className="wb-table" style={{ width: "100%", fontSize: 12 }}>
-          <thead><tr><th>Day</th><th style={{ textAlign: "right" }}>Ad spend</th><th style={{ textAlign: "right" }}>Jobs taken</th><th style={{ textAlign: "right" }}>Order take</th><th style={{ textAlign: "right" }}>Profit</th><th style={{ textAlign: "right" }}>Spend % of profit</th><th style={{ textAlign: "right" }}>Take per £1</th></tr></thead>
+          <thead><tr><th>Day</th><th style={{ textAlign: "right" }}>Ad spend</th><th style={{ textAlign: "right" }}>Jobs taken</th><th style={{ textAlign: "right" }}>Order take</th><th style={{ textAlign: "right" }}>Profit</th><th style={{ textAlign: "right" }}>Wages (day)</th><th style={{ textAlign: "right" }}>Bonus (invoiced)</th><th style={{ textAlign: "right" }}>Profit after labour</th><th style={{ textAlign: "right" }}>Spend % of profit</th><th style={{ textAlign: "right" }}>Take per £1</th></tr></thead>
           <tbody>
             {upToToday.map((d) => (
               <tr key={d.date}>
@@ -5412,6 +5447,9 @@ function AdSpendAnalysis({ bookings, jobTypes, parts, settings, adSpend }) {
                 <td className="wh-mono" style={{ textAlign: "right" }}>{d.count || "—"}</td>
                 <td className="wh-mono" style={{ textAlign: "right" }}>{d.take ? gbp0(d.take) : "—"}</td>
                 <td className="wh-mono" style={{ textAlign: "right", color: d.profit < 0 ? "var(--red)" : undefined }}>{d.take ? gbp0(d.profit) : "—"}</td>
+                <td className="wh-mono" style={{ textAlign: "right" }}>{d.basic ? gbp0(d.basic) : "—"}</td>
+                <td className="wh-mono" style={{ textAlign: "right" }}>{d.bonus ? gbp0(d.bonus) : "—"}</td>
+                <td className="wh-mono" style={{ textAlign: "right", color: d.afterLabour < 0 ? "var(--red)" : undefined }}>{d.take || d.labour ? gbp0(d.afterLabour) : "—"}</td>
                 <td className="wh-mono" style={{ textAlign: "right" }}>{d.pct != null ? `${d.pct.toFixed(0)}%` : "—"}</td>
                 <td className="wh-mono" style={{ textAlign: "right" }}>{d.roas != null ? `£${d.roas.toFixed(2)}` : "—"}</td>
               </tr>
@@ -5781,7 +5819,7 @@ function StaffWagesSection({ months, bonusRates, addBonusRate, updateBonusRate, 
 
 // Completed, priced bookings grouped by the month they finished, with each
 // month's totals — shared by the Profitability tab and the Monthly Totals tab.
-function computeProfitMonths(bookings, jobTypes, parts, settings) {
+function computeProfitMonths(bookings, jobTypes, parts, settings, bonusRates) {
     const priced = bookings.filter((b) => (b.jobValue || 0) > 0);
     const completed = priced.filter((b) => b.completed);
     const unpricedCount = bookings.length - priced.length;
@@ -5794,16 +5832,16 @@ function computeProfitMonths(bookings, jobTypes, parts, settings) {
       // 2 Oct is October revenue.
       const key = b.completedAt ? new Date(b.completedAt).toISOString().slice(0, 7) : b.date.slice(0, 7);
       byMonth[key] = byMonth[key] || [];
-      byMonth[key].push({ booking: b, ...bookingProfit(b, jobTypes, parts, settings) });
+      byMonth[key].push({ booking: b, ...bookingProfit(b, jobTypes, parts, settings, bonusRates) });
     });
     const monthList = Object.keys(byMonth).sort().reverse().map((key) => {
       const rows = byMonth[key].sort((a, b) => (a.booking.date < b.booking.date ? 1 : -1));
       const totals = rows.reduce((acc, r) => ({
         jobValue: acc.jobValue + r.jobValue, partsCost: acc.partsCost + r.partsCost,
         labourCost: acc.labourCost + r.labourCost, transportCost: acc.transportCost + r.transportCost,
-        extraCostsTotal: acc.extraCostsTotal + r.extraCostsTotal,
+        extraCostsTotal: acc.extraCostsTotal + r.extraCostsTotal, bonus: acc.bonus + r.bonus,
         vat: acc.vat + r.vat, profit: acc.profit + r.profit,
-      }), { jobValue: 0, partsCost: 0, labourCost: 0, transportCost: 0, extraCostsTotal: 0, vat: 0, profit: 0 });
+      }), { jobValue: 0, partsCost: 0, labourCost: 0, transportCost: 0, extraCostsTotal: 0, bonus: 0, vat: 0, profit: 0 });
       const label = new Date(`${key}-01T00:00:00`).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
       // Same main+extra job type counting as the all-time breakdown below,
       // just scoped to this one month — this is the number that actually
@@ -5829,7 +5867,7 @@ function computeProfitMonths(bookings, jobTypes, parts, settings) {
 // net profit = the P&L's own net figure, or its frozen snapshot if that month
 // has been frozen.
 function MonthlyTotalsTab({ bookings, jobTypes, parts, settings, staffWages, bonusRates, fixedCosts, plSnapshots }) {
-  const months = useMemo(() => computeProfitMonths(bookings, jobTypes, parts, settings), [bookings, jobTypes, parts, settings]);
+  const months = useMemo(() => computeProfitMonths(bookings, jobTypes, parts, settings, bonusRates), [bookings, jobTypes, parts, settings, bonusRates]);
   const rows = useMemo(() => {
     const currentKey = todayISO().slice(0, 7);
     const finishMonth = (b) => (b.completed && b.completedAt ? new Date(b.completedAt).toISOString().slice(0, 7) : lastWorkingDay(b.date, b.days).slice(0, 7));
@@ -5893,7 +5931,7 @@ function MonthlyTotalsTab({ bookings, jobTypes, parts, settings, staffWages, bon
 }
 
 function ProfitabilityTab({ bookings, jobTypes, parts, settings, updateBooking, addBookingExtraCost, removeBookingExtraCost, bonusRates, addBonusRate, updateBonusRate, updateBonusRateJobTypes, removeBonusRate, addBonusAdjustment, removeBonusAdjustment, staffWages, upsertStaffWage, removeStaffWage, onPrintWagesStatement, fixedCosts, addFixedCost, updateFixedCost, removeFixedCost, plSnapshots, freezePLSnapshot, unfreezePLSnapshot }) {
-  const months = useMemo(() => computeProfitMonths(bookings, jobTypes, parts, settings), [bookings, jobTypes, parts, settings]);
+  const months = useMemo(() => computeProfitMonths(bookings, jobTypes, parts, settings, bonusRates), [bookings, jobTypes, parts, settings, bonusRates]);
 
   // Which month's full breakdown is showing — one at a time behind a row of
   // month buttons, rather than every month's table stacked and expanded at
@@ -5921,7 +5959,7 @@ function ProfitabilityTab({ bookings, jobTypes, parts, settings, updateBooking, 
   // actually clicks a header.
   const [sortBy, setSortBy] = useState({ key: "date", dir: "desc" });
   // Money/number columns open biggest-first, text columns A–Z.
-  const NUMERIC_SORT_KEYS = ["days", "invoiced", "quoted", "vat", "parts", "labour", "transport", "extra", "profit", "checked"];
+  const NUMERIC_SORT_KEYS = ["days", "invoiced", "quoted", "vat", "parts", "labour", "transport", "extra", "bonus", "profit", "checked"];
   const toggleSort = (key) => setSortBy((prev) => (prev.key === key ? { key, dir: prev.dir === "asc" ? "desc" : "asc" } : { key, dir: NUMERIC_SORT_KEYS.includes(key) ? "desc" : "asc" }));
   const partsIndexForProfitability = useMemo(() => Object.fromEntries(parts.map((p) => [p.id, p])), [parts]);
   const updateBomQtyForBooking = (booking, partId, qty) => {
@@ -5952,6 +5990,7 @@ function ProfitabilityTab({ bookings, jobTypes, parts, settings, updateBooking, 
         case "labour": return r.labourCost;
         case "transport": return r.transportCost;
         case "extra": return r.extraCostsTotal;
+        case "bonus": return r.bonus;
         case "profit": return r.profit;
         case "checked": return r.booking.costsReviewed ? 1 : 0;
         default: return "";
@@ -5969,20 +6008,20 @@ function ProfitabilityTab({ bookings, jobTypes, parts, settings, updateBooking, 
   const grandTotal = months.monthList.reduce((acc, m) => ({
     jobValue: acc.jobValue + m.totals.jobValue, partsCost: acc.partsCost + m.totals.partsCost,
     labourCost: acc.labourCost + m.totals.labourCost, transportCost: acc.transportCost + m.totals.transportCost,
-    extraCostsTotal: acc.extraCostsTotal + m.totals.extraCostsTotal, vat: acc.vat + m.totals.vat, profit: acc.profit + m.totals.profit,
-  }), { jobValue: 0, partsCost: 0, labourCost: 0, transportCost: 0, extraCostsTotal: 0, vat: 0, profit: 0 });
+    extraCostsTotal: acc.extraCostsTotal + m.totals.extraCostsTotal, bonus: acc.bonus + m.totals.bonus, vat: acc.vat + m.totals.vat, profit: acc.profit + m.totals.profit,
+  }), { jobValue: 0, partsCost: 0, labourCost: 0, transportCost: 0, extraCostsTotal: 0, bonus: 0, vat: 0, profit: 0 });
 
   // All-time, across every month — see jobTypeCompletionCounts above.
   const jobTypeBreakdown = useMemo(() => jobTypeCompletionCounts(bookings, jobTypes), [bookings, jobTypes]);
 
   const exportExcel = () => {
-    const rows = [["Month", "Date", "Customer", "Registration", "Job type", "Quoted", "VAT", "Parts cost", "Labour", "Transport", "Extra costs", "Profit"]];
+    const rows = [["Month", "Date", "Customer", "Registration", "Job type", "Quoted", "VAT", "Parts cost", "Labour", "Transport", "Extra costs", "Bonus", "Profit"]];
     months.monthList.forEach((m) => {
-      m.rows.forEach((r) => rows.push([m.label, r.booking.date, r.booking.customerName || "Unnamed", r.booking.reg || "", r.jt?.name || "", r.jobValue, r.vat, r.partsCost, r.labourCost, r.transportCost, r.extraCostsTotal, r.profit]));
-      rows.push([m.label + " total", "", "", "", "", m.totals.jobValue, m.totals.vat, m.totals.partsCost, m.totals.labourCost, m.totals.transportCost, m.totals.extraCostsTotal, m.totals.profit]);
+      m.rows.forEach((r) => rows.push([m.label, r.booking.date, r.booking.customerName || "Unnamed", r.booking.reg || "", r.jt?.name || "", r.jobValue, r.vat, r.partsCost, r.labourCost, r.transportCost, r.extraCostsTotal, r.bonus, r.profit]));
+      rows.push([m.label + " total", "", "", "", "", m.totals.jobValue, m.totals.vat, m.totals.partsCost, m.totals.labourCost, m.totals.transportCost, m.totals.extraCostsTotal, m.totals.bonus, m.totals.profit]);
       rows.push([]);
     });
-    rows.push(["Grand total", "", "", "", "", grandTotal.jobValue, grandTotal.vat, grandTotal.partsCost, grandTotal.labourCost, grandTotal.transportCost, grandTotal.extraCostsTotal, grandTotal.profit]);
+    rows.push(["Grand total", "", "", "", "", grandTotal.jobValue, grandTotal.vat, grandTotal.partsCost, grandTotal.labourCost, grandTotal.transportCost, grandTotal.extraCostsTotal, grandTotal.bonus, grandTotal.profit]);
     const sheet = XLSX.utils.aoa_to_sheet(rows);
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, sheet, "Profitability");
@@ -6089,6 +6128,7 @@ function ProfitabilityTab({ bookings, jobTypes, parts, settings, updateBooking, 
                 <SortableTh label="Labour" sortKey="labour" sortBy={sortBy} onClick={toggleSort} />
                 <SortableTh label="Transport" sortKey="transport" sortBy={sortBy} onClick={toggleSort} />
                 <SortableTh label="Extra costs" sortKey="extra" sortBy={sortBy} onClick={toggleSort} />
+                <SortableTh label="Bonus" sortKey="bonus" sortBy={sortBy} onClick={toggleSort} />
                 <SortableTh label="Profit" sortKey="profit" sortBy={sortBy} onClick={toggleSort} />
                 <th style={{ textAlign: "right" }}></th>
               </tr></thead>
@@ -6188,6 +6228,7 @@ function ProfitabilityTab({ bookings, jobTypes, parts, settings, updateBooking, 
                           £{r.extraCostsTotal.toFixed(2)}
                         </span>
                       </td>
+                      <td className="wh-mono" style={{ color: r.bonus > 0 ? "var(--amber2)" : "var(--muted)" }} title="Team bonus earned on this car (bonus types on its job types) — taken off the profit">£{r.bonus.toFixed(2)}</td>
                       <td className="wh-mono" style={{ color: r.profit >= 0 ? "var(--green)" : "var(--red)" }}>£{r.profit.toFixed(2)}</td>
                       <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
                         <button
@@ -6234,7 +6275,7 @@ function ProfitabilityTab({ bookings, jobTypes, parts, settings, updateBooking, 
                     </tr>
                     {breakdownOpen && (
                       <tr>
-                        <td colSpan={15} style={{ background: "var(--panel2)", padding: "12px 16px", position: "relative" }}>
+                        <td colSpan={16} style={{ background: "var(--panel2)", padding: "12px 16px", position: "relative" }}>
                           <button
                             onClick={() => setBreakdownRowId(null)}
                             title="Collapse"
@@ -6371,6 +6412,7 @@ function ProfitabilityTab({ bookings, jobTypes, parts, settings, updateBooking, 
                   <td className="wh-mono">£{activeMonth.totals.labourCost.toFixed(2)}</td>
                   <td className="wh-mono">£{activeMonth.totals.transportCost.toFixed(2)}</td>
                   <td className="wh-mono">£{activeMonth.totals.extraCostsTotal.toFixed(2)}</td>
+                  <td className="wh-mono">£{activeMonth.totals.bonus.toFixed(2)}</td>
                   <td className="wh-mono" style={{ color: activeMonth.totals.profit >= 0 ? "var(--green)" : "var(--red)" }}>£{activeMonth.totals.profit.toFixed(2)}</td>
                   <td></td>
                 </tr>
