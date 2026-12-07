@@ -15,7 +15,7 @@ import WorkPackPrintout from "./WorkPackPrintout";
 import { offerPrice } from "@/lib/offers";
 import {
   fetchAll, fetchParts, fetchJobTypes, fetchBookings, fetchJobCards, fetchJobApprovals, fetchSettings, fetchPriceHistory, fetchStockBatches, fetchBrands, fetchHolidays, fetchBonusRates, fetchStaffWages, fetchFixedCosts, fetchAuditLog, insertAuditLog,
-  insertPart, updatePart, deletePart, insertJobType, renameJobType, updateJobTypeColor, updateJobTypeBrand, updateJobTypeStandardPrice, updateJobTypePublicBookable, updateJobTypeInvoiceDescription, deleteJobType, insertBrand, deleteBrand, renameBrand, addBomLine, updateBomLine, removeBomLine,
+  insertPart, updatePart, deletePart, insertJobType, renameJobType, updateJobTypeColor, updateJobTypeBrand, updateJobTypeStandardPrice, updateJobTypeLabourHours, updateJobTypePublicBookable, updateJobTypeInvoiceDescription, deleteJobType, insertBrand, deleteBrand, renameBrand, addBomLine, updateBomLine, removeBomLine,
   insertHoliday, deleteHoliday, updateHolidayPaid, fetchWeeklyPartsOrdered, setWeeklyPartOrdered, fetchSickness, insertSickness, deleteSickness, fetchLateness, insertLateness, deleteLateness, fetchStaffStartDates, upsertStaffStartDate, deleteStaffStartDate,
   insertBonusRate, updateBonusRate, updateBonusRateJobTypes, deleteBonusRate, insertBonusAdjustment, deleteBonusAdjustment, upsertStaffWage, deleteStaffWage,
   insertFixedCost, updateFixedCost, deleteFixedCost,
@@ -1453,6 +1453,11 @@ export default function WorkshopHub() {
     await updateJobTypeStandardPrice(jtId, price);
   });
 
+  const updateJobTypeLabourHoursFn = (jtId, hours) => withSaveState(async () => {
+    setJobTypes((prev) => prev.map((j) => (j.id === jtId ? { ...j, labourHours: hours } : j)));
+    await updateJobTypeLabourHours(jtId, hours);
+  });
+
   const updateJobTypeInvoiceDescriptionFn = (jtId, text) => withSaveState(async () => {
     setJobTypes((prev) => prev.map((j) => (j.id === jtId ? { ...j, invoiceDescription: text } : j)));
     await updateJobTypeInvoiceDescription(jtId, text);
@@ -1910,6 +1915,7 @@ export default function WorkshopHub() {
           addBomLine={addBomLineFn} updateBomQty={updateBomQtyFn} removeBomLine={removeBomLineFn}
           brands={brands} addBrand={addBrandFn} removeBrand={removeBrandFn} renameBrand={renameBrandFn} updateJobTypeBrand={updateJobTypeBrandFn} removeJobType={removeJobTypeFn}
           updateJobTypeStandardPrice={updateJobTypeStandardPriceFn}
+          updateJobTypeLabourHours={updateJobTypeLabourHoursFn}
           updateJobTypePublicBookable={updateJobTypePublicBookableFn}
           updateJobTypeInvoiceDescription={updateJobTypeInvoiceDescriptionFn}
           holidays={holidays} addHoliday={addHolidayFn} removeHoliday={removeHolidayFn} setHolidayPaid={setHolidayPaidFn}
@@ -1961,7 +1967,7 @@ function OfficeMode({
   auditLog, addAuditLog,
   partsNotInTomorrow, showForecastAlert, dismissForecastAlert, autoPartsIn, ingeniumStockRows, shortfallByPart,
   jobCards, jobApprovals, updateJobApproval, removeJobApproval,
-  brands, addBrand, removeBrand, renameBrand, updateJobTypeBrand, removeJobType, updateJobTypeStandardPrice, updateJobTypePublicBookable, updateJobTypeInvoiceDescription,
+  brands, addBrand, removeBrand, renameBrand, updateJobTypeBrand, removeJobType, updateJobTypeStandardPrice, updateJobTypeLabourHours, updateJobTypePublicBookable, updateJobTypeInvoiceDescription,
   holidays, addHoliday, removeHoliday, setHolidayPaid, sickness, addSickness, removeSickness, lateness, addLateness, removeLateness, staffStartDates, setStaffStartDate,
   bonusRates, addBonusRate, updateBonusRate, updateBonusRateJobTypes, removeBonusRate, addBonusAdjustment, removeBonusAdjustment,
   staffWages, upsertStaffWage, removeStaffWage,
@@ -2336,7 +2342,7 @@ function OfficeMode({
           <JobTypesTab jobTypes={jobTypes} parts={parts} bookings={bookings} addPart={addPart} addJobType={addJobType} renameJobType={renameJobType}
             updateJobTypeColor={updateJobTypeColor} addBomLine={addBomLine} updateBomQty={updateBomQty} removeBomLine={removeBomLine}
             brands={brands} updateJobTypeBrand={updateJobTypeBrand} removeJobType={removeJobType}
-            updateJobTypeStandardPrice={updateJobTypeStandardPrice} updateJobTypePublicBookable={updateJobTypePublicBookable} updateJobTypeInvoiceDescription={updateJobTypeInvoiceDescription} />
+            updateJobTypeStandardPrice={updateJobTypeStandardPrice} updateJobTypeLabourHours={updateJobTypeLabourHours} updateJobTypePublicBookable={updateJobTypePublicBookable} updateJobTypeInvoiceDescription={updateJobTypeInvoiceDescription} />
         )}
         {tab === "holidays" && (
           <HolidaysTab holidays={holidays} addHoliday={addHoliday} removeHoliday={removeHoliday} setHolidayPaid={setHolidayPaid} staffStartDates={staffStartDates} setStaffStartDate={setStaffStartDate} />
@@ -2391,7 +2397,7 @@ function OfficeMode({
       )}
       {(showNewBooking || editingBooking || acceptingRequest) && (
         <NewBookingModal
-          jobTypes={jobTypes} parts={parts} settings={settings} brands={brands} defaultDate={selectedDay} booking={editingBooking} stockRows={stockRows}
+          jobTypes={jobTypes} parts={parts} settings={settings} brands={brands} defaultDate={selectedDay} booking={editingBooking} stockRows={stockRows} onSetLabourHours={updateJobTypeLabourHours}
           initialValues={acceptingRequest ? {
             customerName: acceptingRequest.name, phone: acceptingRequest.phone, email: acceptingRequest.email, reg: acceptingRequest.reg,
             business: acceptingRequest.business, date: acceptingRequest.date, pickupAddress: acceptingRequest.address,
@@ -3075,7 +3081,9 @@ const isIngeniumBooking = (b, jobTypes) => [b.jobTypeId, ...(b.extraJobTypeIds |
 // calendar's "New customers in" view. Matched on the job type name; rebuilds
 // (loads of scope) and anything not listed get no estimate.
 const WORKSHOP_DAY_HOURS = 9; // a day is "full" once the day's drop-offs reach this
-function jobHours(jt) {
+// Built-in labour times, matched on the job type name. A time saved on the job
+// type itself (labourHours) always wins over these.
+function builtinJobHours(jt) {
   const n = jt?.name || "";
   if (!n || /rebuild/i.test(n)) return null;
   if (/ecoboost/i.test(n) && /oil light/i.test(n)) return 1.5 * WORKSHOP_DAY_HOURS;
@@ -3088,11 +3096,43 @@ function jobHours(jt) {
   if (/timing|chain|\bbelt\b/i.test(n)) return 4;
   return null;
 }
+function jobHours(jt) {
+  if (jt && jt.labourHours != null) return jt.labourHours > 0 ? jt.labourHours : null; // 0 = "no time for this one"
+  return builtinJobHours(jt);
+}
+// True when a job type has no labour time yet (and isn't a rebuild, which is
+// deliberately left open) — the New booking form then asks for one.
+const needsLabourTime = (jt) => !!jt && jt.labourHours == null && !/rebuild/i.test(jt.name || "") && builtinJobHours(jt) == null;
 function jobTimeEstimate(jt) {
   const h = jobHours(jt);
   if (h == null) return null;
-  if (h >= WORKSHOP_DAY_HOURS) return h === WORKSHOP_DAY_HOURS ? "1 day" : `${h / WORKSHOP_DAY_HOURS === 1.5 ? "1½" : h / WORKSHOP_DAY_HOURS} days`;
+  if (h === WORKSHOP_DAY_HOURS) return "1 day";
+  if (h === 1.5 * WORKSHOP_DAY_HOURS) return "1½ days";
   return `${h} hrs`;
+}
+function LabourTimePrompt({ jt, onSave, onClose }) {
+  const [val, setVal] = useState("");
+  const n = parseFloat(val);
+  const ok = Number.isFinite(n) && n >= 0;
+  const save = () => { if (ok) onSave(jt.id, n); };
+  return (
+    <div className="wb-modal-backdrop" style={{ zIndex: 120, alignItems: "center" }} onClick={(e) => { e.stopPropagation(); onClose(); }}>
+      <div className="wb-modal" style={{ maxWidth: 380 }} onClick={(e) => e.stopPropagation()}>
+        <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 6 }}>Labour time</div>
+        <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 12 }}>
+          How many hours of labour is <strong style={{ color: "var(--text)" }}>{jt.name}</strong>? It's saved on the job type and shown on the New customers in view (a full day = {WORKSHOP_DAY_HOURS} hrs). Enter 0 for no time.
+        </div>
+        <input
+          type="number" step="0.5" min="0" autoFocus className="wb-input" placeholder="Hours, e.g. 4" value={val}
+          onChange={(e) => setVal(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") save(); }}
+        />
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
+          <button className="wb-btn-ghost" onClick={onClose}>Not now</button>
+          <button className="wb-btn" disabled={!ok} onClick={save}>Save</button>
+        </div>
+      </div>
+    </div>
+  );
 }
 const isRebuildBooking = (b, jobTypes) => [b.jobTypeId, ...(b.extraJobTypeIds || [])].some((id) => /rebuild/i.test(jobTypes.find((j) => j.id === id)?.name || ""));
 
@@ -7464,7 +7504,7 @@ function PriceHistoryModal({ part, history, recordPrice, onClose }) {
   );
 }
 
-function JobTypesTab({ jobTypes, parts, bookings, addPart, addJobType, renameJobType, updateJobTypeColor, addBomLine, updateBomQty, removeBomLine, brands, updateJobTypeBrand, removeJobType, updateJobTypeStandardPrice, updateJobTypeInvoiceDescription }) {
+function JobTypesTab({ jobTypes, parts, bookings, addPart, addJobType, renameJobType, updateJobTypeColor, addBomLine, updateBomQty, removeBomLine, brands, updateJobTypeBrand, removeJobType, updateJobTypeStandardPrice, updateJobTypeLabourHours, updateJobTypeInvoiceDescription }) {
   const [showNewJobType, setShowNewJobType] = useState(false);
   const addJobTypeClick = () => setShowNewJobType(true);
   const renameJobTypeClick = (jtId) => { const jt = jobTypes.find((j) => j.id === jtId); const name = prompt("Rename job type:", jt.name); if (!name) return; renameJobType(jtId, name); };
@@ -7530,6 +7570,13 @@ function JobTypesTab({ jobTypes, parts, bookings, addPart, addJobType, renameJob
                   type="number" step="0.01" className="wb-input" style={{ width: 90 }} placeholder="varies"
                   value={jt.standardPrice ?? ""}
                   onChange={(e) => updateJobTypeStandardPrice(jt.id, e.target.value === "" ? null : parseFloat(e.target.value) || 0)}
+                />
+                <span style={{ fontSize: 11, color: "var(--muted)" }}>Labour hrs</span>
+                <input
+                  type="number" step="0.5" min="0" className="wb-input" style={{ width: 70 }} placeholder={builtinJobHours(jt) != null ? String(builtinJobHours(jt)) : "—"}
+                  title="Labour time shown on the New customers in view (a full day = 9 hrs)"
+                  value={jt.labourHours ?? ""}
+                  onChange={(e) => updateJobTypeLabourHours(jt.id, e.target.value === "" ? null : Math.max(0, parseFloat(e.target.value) || 0))}
                 />
                 <span style={{ fontSize: 11, color: "var(--muted)" }}>Google Calendar colour</span>
                 <div style={{ display: "flex", gap: 5 }}>
@@ -8508,7 +8555,8 @@ function ProvisionalBookingModal({ jobTypes, brands, defaultDate, onClose, onSav
 // booking request) without treating it as an edit of an existing one — kept
 // separate from `booking` so onSave/the "Save changes" vs "Save booking"
 // label still key off whether this is a genuine edit.
-function NewBookingModal({ jobTypes, parts, settings, brands, defaultDate, booking, initialValues, onClose, onSave, stockRows }) {
+function NewBookingModal({ jobTypes, parts, settings, brands, defaultDate, booking, initialValues, onClose, onSave, stockRows, onSetLabourHours }) {
+  const [labourPromptFor, setLabourPromptFor] = useState(null);
   const partsIndex = useMemo(() => Object.fromEntries(parts.map((p) => [p.id, p.name])), [parts]);
   const [pasteText, setPasteText] = useState("");
   const [customerName, setCustomerName] = useState(booking?.customerName || initialValues?.customerName || "");
@@ -8665,6 +8713,9 @@ function NewBookingModal({ jobTypes, parts, settings, brands, defaultDate, booki
 
   return (
     <div className="wb-modal-backdrop" onClick={onClose}>
+      {labourPromptFor && onSetLabourHours && (
+        <LabourTimePrompt jt={labourPromptFor} onSave={(id, hrs) => { onSetLabourHours(id, hrs); setLabourPromptFor(null); }} onClose={() => setLabourPromptFor(null)} />
+      )}
       <div className="wb-modal" onClick={(e) => e.stopPropagation()}>
         <div style={{ padding: 16, borderBottom: "1px solid var(--line)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div style={{ fontWeight: 700, fontSize: 15 }}>{booking ? "Edit booking" : "New booking"}</div>
@@ -8750,7 +8801,7 @@ function NewBookingModal({ jobTypes, parts, settings, brands, defaultDate, booki
             </select>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
-            <div><label className="wb-label">Job type</label><select className="wb-select" value={jobTypeId} onChange={(e) => { setJobTypeId(e.target.value); setExtraJobTypeIds((prev) => prev.filter((x) => x !== e.target.value)); }}>{jobTypes.map((jt) => <option key={jt.id} value={jt.id}>{jt.name}</option>)}</select></div>
+            <div><label className="wb-label">Job type</label><select className="wb-select" value={jobTypeId} onChange={(e) => { setJobTypeId(e.target.value); setExtraJobTypeIds((prev) => prev.filter((x) => x !== e.target.value)); const picked = jobTypes.find((j) => j.id === e.target.value); if (needsLabourTime(picked)) setLabourPromptFor(picked); }}>{jobTypes.map((jt) => <option key={jt.id} value={jt.id}>{jt.name}</option>)}</select></div>
             <div><label className="wb-label">Booking date</label><input type="date" className="wb-input" value={date} onChange={(e) => setDate(e.target.value)} /></div>
             <div><label className="wb-label">Working days in for (Mon–Fri)</label><input type="number" min={MIN_BOOKING_DAYS} className="wb-input" value={days} onChange={(e) => { setDaysTouched(true); setDays(Math.max(MIN_BOOKING_DAYS, parseInt(e.target.value) || MIN_BOOKING_DAYS)); }} /></div>
           </div>
