@@ -3149,14 +3149,24 @@ const bookingJobHours = (b, jobTypes) => jobHours(jobTypes.find((j) => j.id === 
 // on (they run for days); hours count on the drop-off day. Provisional holds
 // count too — they're holding the slot. Pass `candidate` to see the day as it
 // would be with that booking added (or edited, if it has an existing id).
+// A job is "done" once it's workshop-completed, collected or invoiced — from
+// then on it stops taking up anyone's time. Today and future days only count
+// jobs still outstanding, and an outstanding job that was due in earlier rolls
+// forward onto today, so the load moves as jobs are added and invoiced off.
+const bookingIsDone = (b) => !!(b.completed || b.workshopCompleted || b.zohoInvoiceId);
 function dayWorkload(bookings, iso, jobTypes, candidate) {
   const list = candidate ? [...bookings.filter((b) => b.id !== candidate.id), candidate] : bookings;
   const w = { ervin: 0, mili: 0, team: 0 };
+  const today = todayISO();
   list.forEach((b) => {
     if (b.customerCancelled || b.noShow) return;
+    const done = bookingIsDone(b);
+    if (iso >= today && done) return;
     const owner = workloadOwner(b, jobTypes);
-    if (owner === "ervin") { if (bookingDates(b).includes(iso)) w.ervin += 1; }
-    else if (b.date === iso) w[owner] += bookingJobHours(b, jobTypes);
+    if (owner === "ervin") {
+      const dates = bookingDates(b);
+      if (dates.includes(iso) || (iso === today && !done && dates.length > 0 && dates[dates.length - 1] < today)) w.ervin += 1;
+    } else if (b.date === iso || (iso === today && !done && b.date < today)) w[owner] += bookingJobHours(b, jobTypes);
   });
   w.full = w.ervin >= WORKLOAD_LIMITS.ervinRebuilds || w.mili >= WORKLOAD_LIMITS.miliHours || w.team >= WORKLOAD_LIMITS.teamHours;
   return w;
@@ -3672,10 +3682,10 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
         </div>
         {newInOnly && (() => {
           const L = WORKLOAD_LIMITS;
-          const today = todayISO();
-          const live = (b) => !b.customerCancelled && !b.noShow && !b.completed && !b.workshopCompleted;
+          // Everything still outstanding (booked or in the workshop, not yet done / invoiced), whatever its date.
+          const live = (b) => !b.customerCancelled && !b.noShow && !bookingIsDone(b);
           const rebuildsOn = bookings.filter((b) => live(b) && isRebuildBooking(b, jobTypes));
-          const ahead = (owner) => bookings.filter((b) => live(b) && b.date >= today && workloadOwner(b, jobTypes) === owner);
+          const ahead = (owner) => bookings.filter((b) => live(b) && workloadOwner(b, jobTypes) === owner);
           const sumH = (list) => Math.round(list.reduce((s, b) => s + bookingJobHours(b, jobTypes), 0) * 10) / 10;
           const miliJobs = ahead("mili"), teamJobs = ahead("team");
           const pill = (bad) => ({ border: `1px solid ${bad ? "#e2574c" : "var(--line)"}`, color: bad ? "#e2574c" : "var(--text)", borderRadius: 6, padding: "4px 9px", fontSize: 12 });
@@ -3685,10 +3695,10 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
                 <strong>Ervin</strong> · {rebuildsOn.length} rebuild{rebuildsOn.length === 1 ? "" : "s"} open (max {L.ervinRebuilds})
               </span>
               <span style={pill(false)} title={miliJobs.map((b) => `${fmtDate(b.date)} ${b.customerName || "Booking"}`).join("\n") || "No EcoBoost jobs booked"}>
-                <strong>Mili</strong> · {miliJobs.length} EcoBoost job{miliJobs.length === 1 ? "" : "s"} booked · {sumH(miliJobs)} hrs
+                <strong>Mili</strong> · {miliJobs.length} EcoBoost job{miliJobs.length === 1 ? "" : "s"} outstanding · {sumH(miliJobs)} hrs
               </span>
               <span style={pill(false)} title={teamJobs.map((b) => `${fmtDate(b.date)} ${b.customerName || "Booking"}`).join("\n") || "Nothing booked"}>
-                <strong>Ernesto &amp; Charlie</strong> · {teamJobs.length} job{teamJobs.length === 1 ? "" : "s"} booked · {sumH(teamJobs)} hrs
+                <strong>Ernesto &amp; Charlie</strong> · {teamJobs.length} job{teamJobs.length === 1 ? "" : "s"} outstanding · {sumH(teamJobs)} hrs
               </span>
             </div>
           );
