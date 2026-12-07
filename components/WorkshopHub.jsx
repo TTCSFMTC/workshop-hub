@@ -1980,14 +1980,59 @@ function OfficeMode({
   };
   useEffect(() => { refreshBookingRequests(); }, []);
 
-  // Permanently deletes a website request (duplicates, junk) — no record kept.
+  // Permanently deletes a website request (duplicates, junk). The request
+  // itself can't come back, but what it said and why it went is written to
+  // Corrections & Deletions so it isn't just gone without trace.
   const deleteRequest = (req) => {
-    if (!confirm(`Permanently delete the request from ${req.name}${req.reg ? ` (${req.reg})` : ""}? Use this for duplicates — it can't be undone.`)) return;
+    const reason = promptReason(`Permanently delete the request from ${req.name}${req.reg ? ` (${req.reg})` : ""}? Why? (e.g. "duplicate") — it will be recorded in Corrections & Deletions.`);
+    if (reason === null) return;
     fetch("/api/office/booking-requests", {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id: req.id }),
-    }).then((r) => { if (!r.ok) alert("Couldn't delete that request — try again."); refreshBookingRequests(); });
+    }).then((r) => {
+      if (!r.ok) alert("Couldn't delete that request — try again.");
+      else addAuditLog(
+        `Deleted website booking request: ${[req.name, req.reg, req.phone, req.email].filter(Boolean).join(", ")} — wanted ${req.date ? fmtDate(req.date) : "no date"}, ${(req.requirements || []).join(", ") || "no job given"}${req.symptoms ? ` — "${req.symptoms}"` : ""}`,
+        reason
+      );
+      refreshBookingRequests();
+    });
+  };
+
+  // "Offer another date": instead of declining the request and losing it, hold
+  // the offered day as a provisional booking (white on the calendar, counts
+  // toward the day) carrying the customer's details, then open the WhatsApp
+  // offer. The request moves out of the pending list because it's now on the
+  // calendar. If the job type can't be matched from the request, nothing is
+  // removed — the WhatsApp still opens and the request stays pending.
+  const offerRequestDate = (req, newDate) => {
+    if (!newDate) return;
+    const jt = jobTypes.find((j) => (req.requirements || []).some((r) => r.toLowerCase() === j.name.toLowerCase()));
+    window.open(whatsappLink(req.phone, offerDateMessage(req, newDate)), "_blank");
+    if (!jt) {
+      alert(`Couldn't match "${(req.requirements || []).join(", ") || "this request"}" to a job type, so no provisional hold was made and the request has been left in Booking Requests. Add the hold with the Provisional button on the Calendar.`);
+      return;
+    }
+    const price = Number(jt.standardPrice) || 0;
+    addBooking({
+      business: req.business, reg: req.reg || "", vehicleModel: "", customerName: req.name || req.reg || "", phone: req.phone || "", email: req.email || "",
+      symptoms: [
+        req.is_non_runner ? "NON-RUNNER" : null,
+        req.symptoms || null,
+        `Offered ${fmtDate(newDate)} instead of ${req.date ? fmtDate(req.date) : "the date asked for"} — awaiting customer reply.`,
+      ].filter(Boolean).join("\n"),
+      jobTypeId: jt.id, date: newDate, days: defaultDaysForJobType(jt, brands) || MIN_BOOKING_DAYS,
+      jobValue: price, labourCost: 0, transportCost: 0,
+      jobTypePrices: price > 0 ? [{ jobTypeId: jt.id, price }] : [],
+      pickupRequired: false, pickupAddress: req.address || "", postcode: "", distanceMiles: null,
+      provisional: true,
+    });
+    fetch("/api/office/booking-requests", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: req.id, status: "converted" }),
+    }).then(refreshBookingRequests);
   };
 
   const declineRequest = (id) => {
@@ -2214,7 +2259,7 @@ function OfficeMode({
             onAccept={(req) => setAcceptingRequest(req)}
             onDecline={(req) => { if (confirm(`Decline the request from ${req.name} without offering another date?`)) declineRequest(req.id); }}
             onDelete={deleteRequest}
-            onOfferDate={(req, date) => { window.open(whatsappLink(req.phone, offerDateMessage(req, date)), "_blank"); declineRequest(req.id); }}
+            onOfferDate={offerRequestDate}
             onRefresh={refreshBookingRequests}
           />
         )}
