@@ -110,6 +110,10 @@ export default function BookingFormLink({ date, business, jobTypeId, jobName, ph
               Warrington 4x4 / The Timing Chain Specialists,<br />Unit 27 Tatton Court, Woolston,<br />Warrington WA1 4RR
             </div>
             <div>Unless agreed otherwise beforehand, please arrive between <strong>9.30 and 10am</strong> on the day.</div>
+            <div style={{ background: "var(--panel2)", borderRadius: 8, padding: 12, fontSize: 14, lineHeight: 1.5 }}>
+                <div className="bf-label" style={{ marginBottom: 4 }}>Paying for your work</div>
+                We&apos;re sorry, but we&apos;re unable to accept credit or debit cards. We&apos;re happy to take <strong>bank transfer</strong>, <strong>cash</strong> or <strong>Payment Assist</strong>.
+              </div>
           </div>
         ) : (
           <>
@@ -189,6 +193,10 @@ export default function BookingFormLink({ date, business, jobTypeId, jobName, ph
 
             {error && <div style={{ color: "var(--red)", fontWeight: 700 }}>{error}</div>}
             <button className="bf-btn" disabled={submitting} onClick={submit}>{submitting ? "Sending…" : "Send my details and confirm I agree"}</button>
+            <div className="bf-panel" style={{ fontSize: 14, lineHeight: 1.5 }}>
+              <div className="bf-label" style={{ marginBottom: 4 }}>Paying for your work</div>
+              We&apos;re sorry, but we&apos;re unable to accept credit or debit cards. We&apos;re happy to take <strong>bank transfer</strong>, <strong>cash</strong> or <strong>Payment Assist</strong>.
+            </div>
           </>
         )}
       </div>
