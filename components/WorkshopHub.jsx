@@ -1984,6 +1984,8 @@ function OfficeMode({
   const [selectedDay, setSelectedDay] = useState(todayISO());
   const [showNewBooking, setShowNewBooking] = useState(false);
   const [showProvisionalBooking, setShowProvisionalBooking] = useState(false);
+  const [rebookOpen, setRebookOpen] = useState(false);
+  const [rebookSeed, setRebookSeed] = useState(null);
   const [editingBooking, setEditingBooking] = useState(null);
   const [printJob, setPrintJob] = useState(null);
   const [printJobs, setPrintJobs] = useState(null);
@@ -2278,7 +2280,7 @@ function OfficeMode({
       <div className="wb-body">
         {tab === "calendar" && (
           <CalendarTab monthCursor={monthCursor} setMonthCursor={setMonthCursor} bookings={bookings} selectedDay={selectedDay} setSelectedDay={setSelectedDay}
-            onNewBooking={() => setShowNewBooking(true)} onProvisionalBooking={() => setShowProvisionalBooking(true)} onEditBooking={(b) => setEditingBooking(b)} onPrintJob={setPrintJob}
+            onNewBooking={() => setShowNewBooking(true)} onProvisionalBooking={() => setShowProvisionalBooking(true)} onRebook={(seed) => { setRebookSeed(seed || null); setRebookOpen(true); }} onEditBooking={(b) => setEditingBooking(b)} onPrintJob={setPrintJob}
             jobTypes={jobTypes} parts={parts} settings={settings} removeBooking={removeBooking} updateBooking={updateBooking}
             addBookingExtraCost={addBookingExtraCost} removeBookingExtraCost={removeBookingExtraCost}
             jobCards={jobCards} jobApprovals={jobApprovals} updateJobApproval={updateJobApproval} removeJobApproval={removeJobApproval}
@@ -2395,6 +2397,20 @@ function OfficeMode({
           jobTypes={jobTypes} brands={brands} defaultDate={selectedDay}
           onClose={() => setShowProvisionalBooking(false)}
           onSave={(b) => { addBooking(b); setShowProvisionalBooking(false); setSelectedDay(b.date); }}
+        />
+      )}
+      {rebookOpen && (
+        <RebookModal
+          bookings={bookings} jobTypes={jobTypes} brands={brands} parts={parts} stockRows={stockRows} defaultDate={selectedDay} seed={rebookSeed}
+          onClose={() => { setRebookOpen(false); setRebookSeed(null); }}
+          onSave={(b) => {
+            const warn = workloadWarning(bookings, jobTypes, { ...b, id: "__new" });
+            if (warn && !window.confirm(`${warn}\n\nBook it anyway?`)) return;
+            addBooking(b);
+            setPrintJob(b);
+            if (b.phone && b.jobValue > 0) window.open(whatsappLink(b.phone, confirmationMessage(b)), "_blank");
+            setRebookOpen(false); setRebookSeed(null); setSelectedDay(b.date);
+          }}
         />
       )}
       {(showNewBooking || editingBooking || acceptingRequest) && (
@@ -3618,7 +3634,7 @@ function IngeniumStockSummary({ rows, shortfallByPart }) {
   );
 }
 
-function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSelectedDay, onNewBooking, onProvisionalBooking, onEditBooking, onPrintJob, jobTypes, parts, settings, removeBooking, updateBooking, addBookingExtraCost, removeBookingExtraCost, jobCards, jobApprovals, updateJobApproval, removeJobApproval, holidays, onOpenCancellations, autoPartsIn, brands, addBooking }) {
+function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSelectedDay, onNewBooking, onProvisionalBooking, onRebook, onEditBooking, onPrintJob, jobTypes, parts, settings, removeBooking, updateBooking, addBookingExtraCost, removeBookingExtraCost, jobCards, jobApprovals, updateJobApproval, removeJobApproval, holidays, onOpenCancellations, autoPartsIn, brands, addBooking }) {
   const partsIndex = useMemo(() => Object.fromEntries(parts.map((p) => [p.id, p.name])), [parts]);
   const year = monthCursor.getFullYear(), month = monthCursor.getMonth();
   const firstDay = new Date(year, month, 1);
@@ -3669,6 +3685,7 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14, flexWrap: "wrap", gap: 10 }}>
           <div style={{ display: "flex", gap: 8 }}>
             <button className="wb-btn" onClick={onNewBooking}><Plus size={14} /> New booking</button>
+            <button className="wb-btn-ghost" onClick={() => onRebook && onRebook(null)} title="Pick a past customer and book them in again without retyping their details"><RotateCcw size={14} /> Rebook customer</button>
             <button className="wb-btn-ghost" onClick={onProvisionalBooking} title="Hold a date offered to a customer who hasn't confirmed yet"><Bookmark size={14} /> Provisional</button>
             <button className="wb-btn-ghost" style={{ color: "#25D366", borderColor: "#1f4530" }} onClick={() => setSendFormOpen(true)} title="WhatsApp the customer a booking form for the selected day"><MessageCircle size={14} /> Send booking form</button>
             <button
@@ -3883,6 +3900,7 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
                     >
                       <MessageCircle size={15} />
                     </button>
+                    {!b.provisional && onRebook && <button onClick={() => onRebook(b)} title="Rebook this customer" style={{ background: "none", border: "none", color: "var(--muted)", cursor: "pointer", display: "flex" }}><RotateCcw size={13} /></button>}
                     <button onClick={() => onEditBooking(b)} title="Edit booking" style={{ background: "none", border: "none", color: "var(--muted)", cursor: "pointer" }}><PenLine size={13} /></button>
                     <button
                       onClick={async () => {
@@ -8856,6 +8874,143 @@ function SettingsTab({ settings, updateSettingsField }) {
 // is a real row in `bookings` like any other — it still counts toward
 // that day so office doesn't double-book it — and can be filled in and
 // unmarked later via the ordinary Edit booking flow.
+// Past customers, one row per car (reg) — the most recent real booking wins so
+// the contact details and vehicle are the latest we have. Provisional holds
+// and cancelled jobs with no customer name are ignored.
+const pastCustomerRows = (bookings) => {
+  const byKey = new Map();
+  [...bookings]
+    .filter((b) => !b.provisional && (b.customerName || "").trim() && !/^awaiting form reply/i.test(b.customerName))
+    .sort((a, b) => (a.date < b.date ? -1 : 1))
+    .forEach((b) => {
+      const key = (b.reg || "").replace(/\s+/g, "").toUpperCase() || `ph:${(b.phone || "").replace(/\D/g, "")}` || b.id;
+      byKey.set(key, { ...b, jobsCount: (byKey.get(key)?.jobsCount || 0) + 1 });
+    });
+  return [...byKey.values()].sort((a, b) => (a.date < b.date ? 1 : -1));
+};
+
+// "Rebook" — pick a past customer (or arrive from a booking card with one
+// already chosen), see their details + reg, and just say which day and what
+// for. Saves a normal booking the same way New booking does.
+function RebookModal({ bookings, jobTypes, brands, parts, stockRows, defaultDate, seed, onClose, onSave }) {
+  const customers = useMemo(() => pastCustomerRows(bookings), [bookings]);
+  const [chosen, setChosen] = useState(seed || null);
+  const [q, setQ] = useState("");
+  const [date, setDate] = useState(defaultDate || todayISO());
+  const [jobTypeId, setJobTypeId] = useState("");
+  const [price, setPrice] = useState("");
+  const [days, setDays] = useState(MIN_BOOKING_DAYS);
+  const [notes, setNotes] = useState("");
+  const term = q.trim().toLowerCase().replace(/\s+/g, "");
+  const matches = useMemo(() => {
+    if (!term) return customers.slice(0, 12);
+    return customers.filter((c) =>
+      [c.customerName, c.reg, c.phone, c.vehicleModel].some((v) => (v || "").toLowerCase().replace(/\s+/g, "").includes(term))
+    ).slice(0, 12);
+  }, [customers, term]);
+  const jobName = (id) => jobTypes.find((j) => j.id === id)?.name || "";
+  const pickJobType = (id) => {
+    setJobTypeId(id);
+    const jt = jobTypes.find((j) => j.id === id);
+    const std = offerPrice(id, date) ?? jt?.standardPrice;
+    setPrice(std != null ? String(std) : "");
+    const def = defaultDaysForJobType(jt, brands);
+    if (def) setDays(def);
+  };
+  const canSave = chosen && date && jobTypeId;
+  const save = () => {
+    const jt = jobTypes.find((j) => j.id === jobTypeId);
+    const jobValue = parseFloat(price) || 0;
+    const payload = {
+      customerName: chosen.customerName, phone: chosen.phone || "", email: chosen.email || "", reg: chosen.reg || "",
+      symptoms: notes.trim(), heardFrom: chosen.heardFrom || "Repeat customer", business: chosen.business || BUSINESSES[0],
+      jobTypeId, extraJobTypeIds: [], extraParts: [], bomQtyOverrides: [], customParts: [], date, days, vehicleModel: chosen.vehicleModel || "",
+      provisional: false, notifyIfEarlierSlot: false,
+      pickupRequired: (chosen.business || "") === "Timing Chain Specialists" ? true : false, pickupAddress: chosen.pickupAddress || "", postcode: chosen.postcode || "",
+      distanceMiles: typeof chosen.distanceMiles === "number" ? chosen.distanceMiles : null,
+      paymentMethod: "", jobValue, jobTypePrices: [{ jobTypeId, price: jobValue }],
+      labourCost: defaultLabourCostForJobType(jt, brands) ?? 0, transportCost: 0,
+    };
+    if (stockRows) {
+      const short = fullBookingBom(payload, jobTypes)
+        .map((l) => {
+          const row = stockRows.find((r) => r.id === l.partId);
+          if (!row || row.availableAfterUpcoming >= l.qty) return null;
+          return `${row.name}: need ${l.qty}, only ${Math.max(0, row.availableAfterUpcoming)} available (stock + on order, after other bookings)`;
+        })
+        .filter(Boolean);
+      if (short.length > 0 && !window.confirm(`This booking needs parts that aren't fully covered right now:\n\n${short.join("\n")}\n\nHave these been ordered? Continue anyway?`)) return;
+    }
+    onSave(payload);
+  };
+
+  return (
+    <div className="wb-modal-backdrop" onClick={onClose}>
+      <div className="wb-modal" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+        <div style={{ padding: 16, borderBottom: "1px solid var(--line)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div style={{ fontWeight: 700, fontSize: 15, display: "flex", alignItems: "center", gap: 8 }}><RotateCcw size={16} /> Rebook a customer</div>
+          <button onClick={onClose} style={{ background: "none", border: "none", color: "var(--muted)", cursor: "pointer" }}><X size={16} /></button>
+        </div>
+        <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 12 }}>
+          {!chosen ? (
+            <>
+              <div>
+                <label className="wb-label">Find a past customer</label>
+                <input className="wb-input" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Name, reg or phone number" />
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 320, overflowY: "auto" }}>
+                {matches.length === 0 && <div style={{ fontSize: 12, color: "var(--muted)" }}>No past customers match that.</div>}
+                {matches.map((c) => (
+                  <button key={c.id} onClick={() => setChosen(c)} className="wb-btn-ghost" style={{ textAlign: "left", justifyContent: "flex-start", flexDirection: "column", alignItems: "flex-start", gap: 2, padding: "8px 10px" }}>
+                    <span style={{ fontWeight: 600 }}>{c.customerName} <span style={{ fontWeight: 400, color: "var(--muted)" }}>· {c.reg || "no reg"}</span></span>
+                    <span style={{ fontSize: 11, color: "var(--muted)" }}>{[c.vehicleModel, jobName(c.jobTypeId), `last in ${fmtDate(c.date)}`].filter(Boolean).join(" · ")}</span>
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <>
+              <div style={{ border: "1px solid var(--line)", borderRadius: 8, padding: 12, fontSize: 13, lineHeight: 1.6 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                  <div style={{ fontWeight: 700, fontSize: 15 }}>{chosen.customerName}</div>
+                  <button className="wb-btn-ghost" style={{ padding: "2px 8px", fontSize: 11 }} onClick={() => setChosen(null)}>Change</button>
+                </div>
+                <div><span style={{ color: "var(--muted)" }}>Reg:</span> <strong>{chosen.reg || "—"}</strong>{chosen.vehicleModel ? ` · ${chosen.vehicleModel}` : ""}</div>
+                <div><span style={{ color: "var(--muted)" }}>Phone:</span> {chosen.phone || "—"}</div>
+                {chosen.email && <div><span style={{ color: "var(--muted)" }}>Email:</span> {chosen.email}</div>}
+                <div style={{ fontSize: 11, color: "var(--muted)" }}>Last in {fmtDate(chosen.date)}{jobName(chosen.jobTypeId) ? ` for ${jobName(chosen.jobTypeId)}` : ""}</div>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                <div><label className="wb-label">Day coming in</label><input type="date" className="wb-input" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+                <div><label className="wb-label">Working days</label><input type="number" min={MIN_BOOKING_DAYS} className="wb-input" value={days} onChange={(e) => setDays(Math.max(MIN_BOOKING_DAYS, parseInt(e.target.value) || MIN_BOOKING_DAYS))} /></div>
+              </div>
+              <div>
+                <label className="wb-label">What for</label>
+                <select className="wb-select" value={jobTypeId} onChange={(e) => pickJobType(e.target.value)}>
+                  <option value="">Select…</option>
+                  {jobTypes.map((jt) => <option key={jt.id} value={jt.id}>{jt.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="wb-label">Price £ (inc VAT)</label>
+                <input type="number" min="0" step="0.01" className="wb-input" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="fills in when you pick the job" />
+              </div>
+              <div>
+                <label className="wb-label">Notes (optional)</label>
+                <input className="wb-input" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Anything to note for this visit" />
+              </div>
+            </>
+          )}
+        </div>
+        <div style={{ padding: 16, borderTop: "1px solid var(--line)", display: "flex", justifyContent: "flex-end", gap: 8 }}>
+          <button className="wb-btn-ghost" onClick={onClose}>Cancel</button>
+          <button className="wb-btn" disabled={!canSave} style={!canSave ? { opacity: 0.5, cursor: "not-allowed" } : {}} onClick={save}>Book in</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ProvisionalBookingModal({ jobTypes, brands, defaultDate, onClose, onSave }) {
   const [business, setBusiness] = useState(BUSINESSES[0]);
   const [reg, setReg] = useState("");
