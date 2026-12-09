@@ -3545,6 +3545,14 @@ function PartsNotInModal({ rows, jobTypes, updateBooking, onOpenBooking, onClose
 // lot in one go (same receiveStock + Corrections log as the Stocktake).
 function IngeniumMasterStock({ rows, receiveStock, addAuditLog }) {
   const [counts, setCounts] = useState({});
+  const [printing, setPrinting] = useState(false);
+  useEffect(() => {
+    if (!printing) return;
+    const t = setTimeout(() => window.print(), 50);
+    const clear = () => setPrinting(false);
+    window.addEventListener("afterprint", clear);
+    return () => { clearTimeout(t); window.removeEventListener("afterprint", clear); };
+  }, [printing]);
   const kindOrder = Object.keys(INGENIUM_KIND_LABELS);
   const sorted = [...rows].sort((a, b) => kindOrder.indexOf(ingeniumStockKind(a)) - kindOrder.indexOf(ingeniumStockKind(b)) || a.name.localeCompare(b.name));
   const changes = sorted
@@ -3563,7 +3571,11 @@ function IngeniumMasterStock({ rows, receiveStock, addAuditLog }) {
   };
   return (
     <div className="wb-panel">
-      <div style={{ fontWeight: 700, fontSize: 14, display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}><ListChecks size={16} color="var(--amber)" /> Set master stock</div>
+      {printing && createPortal(<StocktakePrintout rows={sorted} title="Ingenium master stock sheet" showType />, document.body)}
+      <div style={{ fontWeight: 700, fontSize: 14, display: "flex", alignItems: "center", gap: 8, marginBottom: 4, justifyContent: "space-between" }}>
+        <span style={{ display: "flex", alignItems: "center", gap: 8 }}><ListChecks size={16} color="var(--amber)" /> Set master stock</span>
+        <button className="wb-btn-ghost" onClick={() => setPrinting(true)} disabled={sorted.length === 0} title="Print every Ingenium part with what the system shows and a blank box to write your count in"><Printer size={14} /> Print count sheet</button>
+      </div>
       <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 10 }}>
         Type what's really on the shelf against each part, then press Save. Leave a part blank to leave it as it is. Oil is in litres.
       </div>
@@ -7686,16 +7698,16 @@ function WeeklyPartsPrintout({ mode, rangeLabel, jobs, totals, partById, filterR
 
 // Paper stocktake sheet: every part with what the system thinks is on the
 // shelf and a blank Counted box to fill in by hand, then key into Stocktake.
-function StocktakePrintout({ rows }) {
+function StocktakePrintout({ rows, title = "Stocktake sheet", showType = false }) {
   return (
     <div className="print-stocktake">
       <div style={{ padding: 24, color: "#000", background: "#fff", fontFamily: "ui-sans-serif, system-ui, sans-serif" }}>
-        <div style={{ fontSize: 20, fontWeight: 800, marginBottom: 2 }}>Stocktake sheet</div>
+        <div style={{ fontSize: 20, fontWeight: 800, marginBottom: 2 }}>{title}</div>
         <div style={{ fontSize: 11, color: "#555", marginBottom: 16 }}>Printed {new Date().toLocaleString("en-GB")} — write the number you actually count in the Counted box</div>
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
           <thead>
             <tr>
-              {["Part", "Part no.", "Unit", "System", "Booked", "Counted"].map((h) => (
+              {["Part", ...(showType ? ["Type"] : []), "Part no.", "Unit", "System", "Booked", "Counted"].map((h) => (
                 <th key={h} style={{ textAlign: "left", borderBottom: "2px solid #000", padding: "5px 8px", fontSize: 9, textTransform: "uppercase", letterSpacing: "0.04em" }}>{h}</th>
               ))}
             </tr>
@@ -7704,6 +7716,7 @@ function StocktakePrintout({ rows }) {
             {rows.map((r) => (
               <tr key={r.id}>
                 <td style={{ padding: "7px 8px", borderBottom: "1px solid #ccc" }}>{r.name}</td>
+                {showType && <td style={{ padding: "7px 8px", borderBottom: "1px solid #ccc", color: "#444", fontSize: 10 }}>{INGENIUM_KIND_LABELS[ingeniumStockKind(r)] || ""}</td>}
                 <td style={{ padding: "7px 8px", borderBottom: "1px solid #ccc", color: "#444" }}>{r.partNumber || ""}</td>
                 <td style={{ padding: "7px 8px", borderBottom: "1px solid #ccc", color: "#444" }}>{r.unit}</td>
                 <td style={{ padding: "7px 8px", borderBottom: "1px solid #ccc", fontWeight: 700 }}>{r.stock}</td>
