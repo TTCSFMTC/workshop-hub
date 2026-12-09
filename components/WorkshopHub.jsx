@@ -3707,6 +3707,7 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <PendingApprovalBanner jobApprovals={jobApprovals} jobCards={jobCards} bookings={bookings} jobTypes={jobTypes} updateJobApproval={updateJobApproval} removeJobApproval={removeJobApproval} />
       <TwoDayReminderBanner bookings={bookings} updateBooking={updateBooking} />
+      <PaymentAssistCallBanner bookings={bookings} updateBooking={updateBooking} />
       <FollowUpBanner bookings={bookings} updateBooking={updateBooking} />
       <ReviewFollowUpBanner bookings={bookings} updateBooking={updateBooking} />
       {sendFormOpen && <SendBookingFormModal date={selectedDay || todayISO()} jobTypes={jobTypes} brands={brands || []} onHold={addBooking} onClose={() => setSendFormOpen(false)} />}
@@ -3809,7 +3810,10 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
                   return (
                     <div
                       key={b.id} className="wb-newin"
-                      style={b.workshopCompleted || b.completed ? { borderColor: "var(--red)", background: "rgba(226,87,76,0.10)" } : (b.partsArrived || autoPartsIn?.has(b.id)) ? { borderColor: "var(--green)", background: "rgba(61,184,106,0.10)" } : undefined}
+                      style={{
+                        ...(b.workshopCompleted || b.completed ? { borderColor: "var(--red)", background: "rgba(226,87,76,0.10)" } : (b.partsArrived || autoPartsIn?.has(b.id)) ? { borderColor: "var(--green)", background: "rgba(61,184,106,0.10)" } : {}),
+                        ...(isIngeniumBooking(b, jobTypes) ? { border: `3px solid ${INGENIUM_GREEN}` } : {}),
+                      }}
                       title={`${b.customerName || "Booking"} — ${b.vehicleModel || ""} ${b.reg || ""} — ${jtNameOf(b.jobTypeId)}${b.workshopCompleted || b.completed ? " — completed" : ""}`}
                     >
                       <strong>{b.customerName || "Booking"}</strong>
@@ -4451,6 +4455,61 @@ function TwoDayReminderBanner({ bookings, updateBooking }) {
             <button className="wb-btn-ghost" style={{ padding: "8px 12px", minHeight: 32 }} onClick={() => send(b)}>
               <MessageCircle size={13} /> Send WhatsApp reminder
             </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// Payment Assist customers coming in on the next working day (Friday for a
+// Monday job) — shows name + number so someone rings them to set the finance
+// up before the car arrives. "Called / set up" clears it.
+function paymentAssistCallMessage(b, when) {
+  return `Hi ${firstName(b.customerName)}, you're booked in with us ${when}. We'd like to give you a quick call to get your Payment Assist set up before the car comes in — is there a good time today?`;
+}
+function PaymentAssistCallBanner({ bookings, updateBooking }) {
+  const { rows, nextDay } = useMemo(() => {
+    const today = todayISO();
+    let next = addDaysISO(today, 1);
+    while ([0, 6].includes(new Date(`${next}T00:00:00`).getDay())) next = addDaysISO(next, 1);
+    const rows = bookings
+      .filter((b) => /payment assist/i.test(b.paymentMethod || "") && !b.paymentAssistCalled && !b.provisional && !b.completed && !b.noShow && !b.customerCancelled && b.date >= today && b.date <= next)
+      .sort((a, b) => a.date.localeCompare(b.date) || (a.customerName || "").localeCompare(b.customerName || ""));
+    return { rows, nextDay: next };
+  }, [bookings]);
+  if (rows.length === 0) return null;
+  const whenOf = (b) => (b.date === todayISO() ? "today" : b.date === nextDay ? (daysBetweenISO(todayISO(), b.date) === 1 ? "tomorrow" : `on ${fmtDate(b.date)}`) : `on ${fmtDate(b.date)}`);
+
+  return (
+    <div className="wb-panel" style={{ borderColor: "var(--amber)" }}>
+      <div style={{ fontWeight: 700, fontSize: 13, display: "flex", alignItems: "center", gap: 8, marginBottom: 10, color: "var(--amber2)" }}>
+        <Phone size={15} /> Payment Assist — call to set up ({rows.length})
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        {rows.map((b) => (
+          <div key={b.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <div style={{ fontSize: 13 }}>
+              <strong>{b.customerName || "Unnamed"}</strong>{" "}
+              <a href={`tel:${b.phone}`} className="wh-mono" style={{ color: "inherit", fontWeight: 700 }}>{b.phone || "no number"}</a>
+              <div style={{ color: "var(--muted)", fontSize: 12 }}>{[b.reg, b.vehicleModel].filter(Boolean).join(" · ")} — in {whenOf(b)} ({fmtDate(b.date)})</div>
+            </div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {b.phone && (
+                <a className="wb-btn-ghost" style={{ padding: "8px 12px", minHeight: 32, textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 6 }} href={`tel:${b.phone}`}>
+                  <Phone size={13} /> Call
+                </a>
+              )}
+              {b.phone && (
+                <button className="wb-btn-ghost" style={{ padding: "8px 12px", minHeight: 32 }}
+                  onClick={() => window.open(whatsappLink(b.phone, paymentAssistCallMessage(b, whenOf(b))), "_blank")}>
+                  <MessageCircle size={13} /> WhatsApp
+                </button>
+              )}
+              <button className="wb-btn" style={{ padding: "8px 12px", minHeight: 32 }} onClick={() => updateBooking(b.id, { paymentAssistCalled: true })}>
+                <Check size={13} /> Called / set up
+              </button>
+            </div>
           </div>
         ))}
       </div>
