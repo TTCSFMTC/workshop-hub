@@ -26,7 +26,7 @@ import {
   insertBookingExtraCost, removeBookingExtraCost as removeBookingExtraCostRow,
   insertBookingCustomPart, removeBookingCustomPart as removeBookingCustomPartRow,
   upsertJobCardRow, updateJobCardRow, deleteJobCardRow,
-  insertPriceHistory, deletePriceHistory, updatePriceHistorySupplier, insertStockBatch, updateStockBatchQtyRemaining, markStockBatchDelivered, deleteStockBatch, updateStockBatchSupplier, updateStockBatch,
+  insertPriceHistory, deletePriceHistory, updatePriceHistorySupplier, insertStockBatch, updateStockBatchQtyRemaining, markStockBatchDelivered, deleteStockBatch, updateStockBatchSupplier, updateStockBatch, updateDeliveredStockBatch,
   insertJobApproval, updateJobApprovalRow, deleteJobApproval,
   fetchSuppliers, insertSupplier, updateSupplier, deleteSupplier,
   fetchSupplierInvoices, updateSupplierInvoice, deleteSupplierInvoice,
@@ -1394,6 +1394,24 @@ export default function WorkshopHub() {
     await updateStockBatch(batchId, fields);
   });
 
+  // Corrects an order that has already come in (wrong quantity counted in,
+  // wrong price typed, wrong supplier). Changing the quantity received moves
+  // what's left on the shelf by the same amount — what's already been used on
+  // jobs stays used — so stock and the FIFO cost queue both stay right.
+  const amendDeliveredOrder = (batchId, fields) => withSaveState(async () => {
+    const batch = stockBatches.find((b) => b.id === batchId);
+    if (!batch) return;
+    const next = { ...batch };
+    if (fields.qty !== undefined) {
+      next.qtyRemaining = Math.max(0, +(batch.qtyRemaining + (fields.qty - batch.qtyOrdered)).toFixed(2));
+      next.qtyOrdered = fields.qty;
+    }
+    if (fields.price !== undefined) next.price = fields.price;
+    if (fields.supplier !== undefined) next.supplier = fields.supplier || "";
+    setStockBatches((prev) => prev.map((b) => (b.id === batchId ? next : b)));
+    await updateDeliveredStockBatch(batchId, { qtyOrdered: next.qtyOrdered, qtyRemaining: next.qtyRemaining, price: next.price, supplier: next.supplier });
+  });
+
   const addAuditLog = (summary, reason) => withSaveState(async () => {
     const entry = { id: uid("al"), summary, reason, createdAt: new Date().toISOString() };
     setAuditLog((prev) => [entry, ...prev]);
@@ -1933,7 +1951,7 @@ export default function WorkshopHub() {
           addBookingExtraCost={addBookingExtraCost} removeBookingExtraCost={removeBookingExtraCost}
           settings={settings} updateSettingsField={updateSettingsField}
           stockRows={stockRows} lowStockItems={lowStockItems} receiveStock={receiveStock}
-          stockBatches={stockBatches} orderStock={orderStock} deliverStock={deliverStock} cancelOrder={cancelOrder} amendOrder={amendOrder}
+          stockBatches={stockBatches} orderStock={orderStock} deliverStock={deliverStock} cancelOrder={cancelOrder} amendOrder={amendOrder} amendDeliveredOrder={amendDeliveredOrder}
           priceHistory={priceHistory} recordPrice={recordPrice}
           updatePriceHistorySupplier={updatePriceHistorySupplierFn} updateStockBatchSupplier={updateStockBatchSupplierFn}
           auditLog={auditLog} addAuditLog={addAuditLog}
@@ -1963,7 +1981,7 @@ export default function WorkshopHub() {
 function OfficeMode({
   parts, jobTypes, addPart, removePart, updatePartField, addJobType, renameJobType, updateJobTypeColor, addBomLine, updateBomQty, removeBomLine,
   bookings, allBookings, addBooking, removeBooking, updateBooking, addBookingExtraCost, removeBookingExtraCost, settings, updateSettingsField, stockRows, lowStockItems, receiveStock,
-  stockBatches, orderStock, deliverStock, cancelOrder, amendOrder,
+  stockBatches, orderStock, deliverStock, cancelOrder, amendOrder, amendDeliveredOrder,
   priceHistory, recordPrice, pendingReorder, showReorderAlert, setShowReorderAlert, setDismissedReorderIds,
   updatePriceHistorySupplier, updateStockBatchSupplier,
   auditLog, addAuditLog,
@@ -2313,7 +2331,7 @@ function OfficeMode({
         )}
         {tab === "stock" && (
           <StockTab bookings={bookings} stockRows={stockRows} jobTypes={jobTypes} receiveStock={receiveStock} updatePartField={updatePartField} removePart={removePart}
-            stockBatches={stockBatches} orderStock={orderStock} deliverStock={deliverStock} cancelOrder={cancelOrder} amendOrder={amendOrder}
+            stockBatches={stockBatches} orderStock={orderStock} deliverStock={deliverStock} cancelOrder={cancelOrder} amendOrder={amendOrder} amendDeliveredOrder={amendDeliveredOrder}
             priceHistory={priceHistory} recordPrice={recordPrice} brands={brands} addBrand={addBrand} removeBrand={removeBrand} renameBrand={renameBrand}
             addAuditLog={addAuditLog} onPrintOutstandingParts={() => setPrintOutstandingParts(true)} />
         )}
@@ -2322,7 +2340,7 @@ function OfficeMode({
             <IngeniumStockSummary rows={ingeniumStockRows} shortfallByPart={shortfallByPart} />
             <IngeniumMasterStock rows={ingeniumStockRows} receiveStock={receiveStock} addAuditLog={addAuditLog} />
             <StockTab bookings={bookings} stockRows={ingeniumStockRows} jobTypes={jobTypes} receiveStock={receiveStock} updatePartField={updatePartField} removePart={removePart}
-              stockBatches={stockBatches} orderStock={orderStock} deliverStock={deliverStock} cancelOrder={cancelOrder} amendOrder={amendOrder}
+              stockBatches={stockBatches} orderStock={orderStock} deliverStock={deliverStock} cancelOrder={cancelOrder} amendOrder={amendOrder} amendDeliveredOrder={amendDeliveredOrder}
               priceHistory={priceHistory} recordPrice={recordPrice} brands={brands} addBrand={addBrand} removeBrand={removeBrand} renameBrand={renameBrand}
               addAuditLog={addAuditLog} onPrintOutstandingParts={() => setPrintOutstandingParts(true)} />
           </div>
@@ -6803,9 +6821,12 @@ function ProfitAndLossSection({ months, bonusRates, staffWages, fixedCosts, book
 // with job types in more than one brand now renders once per brand section
 // it belongs to (per the "show it under every brand that uses it" choice),
 // so this markup needs to be instantiable more than once per part.
-function StockPartRow({ r, open, onToggle, pendingByPart, daysAgo, renamePart, setHistoryPart, updatePartField, orderAmounts, setOrderAmounts, orderStock, receiveAmounts, setReceiveAmounts, receiveStock, deliverStock, cancelOrder, amendOrder, deletePartClick, addAuditLog }) {
+function StockPartRow({ r, open, onToggle, pendingByPart, deliveredByPart, amendDeliveredOrder, daysAgo, renamePart, setHistoryPart, updatePartField, orderAmounts, setOrderAmounts, orderStock, receiveAmounts, setReceiveAmounts, receiveStock, deliverStock, cancelOrder, amendOrder, deletePartClick, addAuditLog }) {
   const [editingBatchId, setEditingBatchId] = useState(null);
   const [editDraft, setEditDraft] = useState({});
+  const [editingDeliveredId, setEditingDeliveredId] = useState(null);
+  const [showAllDelivered, setShowAllDelivered] = useState(false);
+  const [setStockTo, setSetStockTo] = useState("");
   const startEdit = (b) => { setEditingBatchId(b.id); setEditDraft({ qty: b.qtyOrdered, price: b.price, supplier: b.supplier || "" }); };
   const saveEdit = (b) => {
     const qty = parseFloat(editDraft.qty), price = parseFloat(editDraft.price);
@@ -6820,6 +6841,21 @@ function StockPartRow({ r, open, onToggle, pendingByPart, daysAgo, renamePart, s
     amendOrder(b.id, { qty, price, supplier });
     if (changes.length > 0) addAuditLog(`Order amended: ${r.name} (${changes.join(", ")})`, reason);
     setEditingBatchId(null);
+  };
+  const saveDeliveredEdit = (b) => {
+    const qty = parseFloat(editDraft.qty), price = parseFloat(editDraft.price);
+    if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price < 0) return;
+    const supplier = editDraft.supplier.trim();
+    const changes = [];
+    if (qty !== b.qtyOrdered) changes.push(`qty received ${b.qtyOrdered}→${qty}`);
+    if (price !== b.price) changes.push(`price £${b.price.toFixed(2)}→£${price.toFixed(2)}`);
+    if (supplier !== (b.supplier || "")) changes.push(`supplier ${b.supplier || "—"}→${supplier || "—"}`);
+    if (changes.length === 0) { setEditingDeliveredId(null); return; }
+    const reason = promptReason(`Why is the delivered order for ${r.name} (${b.qtyOrdered} @ £${b.price.toFixed(2)}) being corrected?`);
+    if (reason === null) return;
+    amendDeliveredOrder(b.id, { qty, price, supplier });
+    addAuditLog(`Delivered order corrected: ${r.name} (${changes.join(", ")})`, reason);
+    setEditingDeliveredId(null);
   };
   return (
     <React.Fragment>
@@ -6940,6 +6976,54 @@ function StockPartRow({ r, open, onToggle, pendingByPart, daysAgo, renamePart, s
                 )}
               </div>
               <div>
+                <div className="jc-label" style={{ marginBottom: 4 }}>Received orders (correct)</div>
+                {(deliveredByPart?.[r.id] || []).length === 0 ? (
+                  <span style={{ color: "var(--muted)" }}>—</span>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    {(deliveredByPart[r.id] || []).slice(0, showAllDelivered ? 100 : 5).map((b) => {
+                      if (editingDeliveredId === b.id) {
+                        return (
+                          <div key={b.id} style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12, flexWrap: "wrap" }}>
+                            <input type="number" step="any" className="wb-input" style={{ width: 60 }} title="Quantity received" value={editDraft.qty} onChange={(e) => setEditDraft((prev) => ({ ...prev, qty: e.target.value }))} />
+                            <input type="number" step="0.01" className="wb-input" style={{ width: 70 }} title="Price each" value={editDraft.price} onChange={(e) => setEditDraft((prev) => ({ ...prev, price: e.target.value }))} />
+                            <input type="text" className="wb-input" style={{ width: 100 }} placeholder="Supplier" value={editDraft.supplier} onChange={(e) => setEditDraft((prev) => ({ ...prev, supplier: e.target.value }))} />
+                            <button className="wb-btn-ghost" style={{ padding: "4px 8px", minHeight: 26, fontSize: 11 }} onClick={() => saveDeliveredEdit(b)}>Save</button>
+                            <button className="wb-btn-ghost" style={{ padding: "4px 8px", minHeight: 26, fontSize: 11 }} onClick={() => setEditingDeliveredId(null)}>Cancel</button>
+                          </div>
+                        );
+                      }
+                      return (
+                        <div key={b.id} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, flexWrap: "wrap" }}>
+                          <span className="wh-mono">{b.qtyOrdered} @ £{b.price.toFixed(2)}</span>
+                          {b.supplier && <span style={{ color: "var(--muted)" }}>from {b.supplier}</span>}
+                          <span style={{ color: "var(--muted)" }}>in {b.deliveredAt ? fmtDate(b.deliveredAt.slice(0, 10)) : "—"}</span>
+                          <span style={{ color: b.qtyRemaining > 0 ? "var(--green)" : "var(--muted)" }}>{b.qtyRemaining} left</span>
+                          <button className="wb-btn-ghost" style={{ padding: "4px 8px", minHeight: 26, fontSize: 11, whiteSpace: "nowrap" }} onClick={() => { setEditingDeliveredId(b.id); setEditDraft({ qty: b.qtyOrdered, price: b.price, supplier: b.supplier || "" }); }}>
+                            <PenLine size={11} style={{ display: "inline", marginRight: 3 }} />Amend
+                          </button>
+                          <button
+                            className="wb-btn-ghost" style={{ padding: "4px 8px", minHeight: 26, fontSize: 11, whiteSpace: "nowrap", color: "var(--red)" }}
+                            onClick={() => {
+                              if (!confirm(`Remove this delivery of ${b.qtyOrdered} @ £${b.price.toFixed(2)}${b.supplier ? ` from ${b.supplier}` : ""}?\n\nUse this if it was marked delivered by mistake or never actually arrived. The ${b.qtyRemaining} still left comes off stock. It can't be undone.`)) return;
+                              const reason = promptReason(`Why is this delivery of ${r.name} being removed?`);
+                              if (reason === null) return;
+                              cancelOrder(b.id);
+                              addAuditLog(`Delivery removed: ${r.name} (${b.qtyOrdered} @ £${b.price.toFixed(2)}${b.supplier ? ` from ${b.supplier}` : ""}, ${b.qtyRemaining} left)`, reason);
+                            }}
+                          ><X size={11} style={{ display: "inline", marginRight: 3 }} />Remove</button>
+                        </div>
+                      );
+                    })}
+                    {(deliveredByPart[r.id] || []).length > 5 && (
+                      <button className="wb-btn-ghost" style={{ padding: "2px 8px", minHeight: 24, fontSize: 11, alignSelf: "flex-start" }} onClick={() => setShowAllDelivered((v) => !v)}>
+                        {showAllDelivered ? "Show fewer" : `Show all ${(deliveredByPart[r.id] || []).length}`}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+              <div>
                 <div className="jc-label" style={{ marginBottom: 4 }}>Order stock</div>
                 <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
                   <input type="number" className="wb-input" style={{ width: 55 }} placeholder="qty" value={orderAmounts[r.id]?.qty || ""} onChange={(e) => setOrderAmounts((prev) => ({ ...prev, [r.id]: { ...prev[r.id], qty: e.target.value } }))} />
@@ -6983,6 +7067,22 @@ function StockPartRow({ r, open, onToggle, pendingByPart, daysAgo, renamePart, s
                       setReceiveAmounts((prev) => ({ ...prev, [r.id]: "" }));
                     }}
                   >Remove</button>
+                </div>
+                <div style={{ display: "flex", gap: 6, marginTop: 6, alignItems: "center" }}>
+                  <input type="number" min="0" step="any" className="wb-input" style={{ width: 60 }} placeholder="true" value={setStockTo} onChange={(e) => setSetStockTo(e.target.value)} />
+                  <button
+                    className="wb-btn-ghost" style={{ padding: "8px 10px", minHeight: 36, whiteSpace: "nowrap" }}
+                    onClick={() => {
+                      const target = parseFloat(setStockTo); if (!Number.isFinite(target) || target < 0) return;
+                      const diff = +(target - r.stock).toFixed(2);
+                      if (diff === 0) { setSetStockTo(""); return; }
+                      const reason = promptReason(`Why are you setting ${r.name} to ${target} ${r.unit} (system shows ${r.stock})?`);
+                      if (reason === null) return;
+                      receiveStock(r.id, diff);
+                      addAuditLog(`Stock set: ${r.name} ${r.stock} → ${target} (${diff > 0 ? "+" : ""}${diff})`, reason);
+                      setSetStockTo("");
+                    }}
+                  >Set stock to this</button>
                 </div>
               </div>
               <div>
@@ -7143,7 +7243,7 @@ function SuppliersTab({ priceHistory, parts, brands, jobTypes, stockBatches, upd
   );
 }
 
-function StockTab({ bookings, stockRows, jobTypes, receiveStock, updatePartField, removePart, stockBatches, orderStock, deliverStock, cancelOrder, amendOrder, priceHistory, recordPrice, brands, addBrand, removeBrand, renameBrand, addAuditLog, onPrintOutstandingParts }) {
+function StockTab({ bookings, stockRows, jobTypes, receiveStock, updatePartField, removePart, stockBatches, orderStock, deliverStock, cancelOrder, amendOrder, amendDeliveredOrder, priceHistory, recordPrice, brands, addBrand, removeBrand, renameBrand, addAuditLog, onPrintOutstandingParts }) {
   const [receiveAmounts, setReceiveAmounts] = useState({});
   const [orderAmounts, setOrderAmounts] = useState({}); // { [partId]: { qty, price } }
   const [bulkJobTypeId, setBulkJobTypeId] = useState("");
@@ -7230,7 +7330,12 @@ function StockTab({ bookings, stockRows, jobTypes, receiveStock, updatePartField
     removeBrand(section.id);
   };
 
-  const rowProps = { pendingByPart, daysAgo, renamePart, setHistoryPart, updatePartField, orderAmounts, setOrderAmounts, orderStock, receiveAmounts, setReceiveAmounts, receiveStock, deliverStock, cancelOrder, amendOrder, deletePartClick, addAuditLog };
+  const deliveredByPart = useMemo(() => {
+    const m = {};
+    stockBatches.filter((b) => b.status === "delivered").sort((a, b) => ((a.deliveredAt || "") < (b.deliveredAt || "") ? 1 : -1)).forEach((b) => { (m[b.partId] = m[b.partId] || []).push(b); });
+    return m;
+  }, [stockBatches]);
+  const rowProps = { pendingByPart, daysAgo, renamePart, setHistoryPart, updatePartField, orderAmounts, setOrderAmounts, orderStock, receiveAmounts, setReceiveAmounts, receiveStock, deliverStock, cancelOrder, amendOrder, amendDeliveredOrder, deliveredByPart, deletePartClick, addAuditLog };
 
   // Every part in a job type's recipe arrives together as one order, so
   // receiving them should be one action too — not clicking "Correct" once
