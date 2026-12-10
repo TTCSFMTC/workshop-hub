@@ -10195,7 +10195,7 @@ function VideoDiagnostic({ vehicleReg, vehicleModel, jobTypeName, symptoms, exis
         transcript = parts.join("\n");
         if (!transcript) extra.push("No speech was picked up in the video, so this is from the pictures only. Talking while you film makes the result much better.");
       } catch (e) {
-        extra.push(`Couldn't use the sound (${e.message || "unreadable audio"}), so this is from the pictures only.`);
+        extra.push(`Couldn't use the sound (${e?.message || "unreadable audio"}), so this is from the pictures only.`);
       }
 
       setStatus("Working out the diagnosis…");
@@ -10207,7 +10207,7 @@ function VideoDiagnostic({ vehicleReg, vehicleModel, jobTypeName, symptoms, exis
       if (!res.ok) throw new Error(data.error || "The diagnosis failed");
       setDraft(data.diagnostic);
     } catch (e) {
-      setError(e.message || "Something went wrong reading the video");
+      setError(e?.message || "Something went wrong reading the video");
     }
     setNotes(extra);
     setBusy(false);
