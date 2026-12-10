@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import {
   Calendar, Plus, ClipboardPaste, Package, Wrench, AlertTriangle, X, ChevronLeft, ChevronRight, ChevronDown,
-  MapPin, Phone, Car, FileText, Truck, Settings as SettingsIcon, ListChecks, Check, TrendingDown, TrendingUp, BarChart3, Thermometer,
+  MapPin, Phone, Video, Car, FileText, Truck, Settings as SettingsIcon, ListChecks, Check, TrendingDown, TrendingUp, BarChart3, Thermometer,
   Mail, PoundSterling, Search, ArrowLeft, Mic, MicOff, PenLine, RotateCcw, Lock, Languages, Ban, Bookmark,
   User, Building2, LayoutGrid, LogOut, Inbox, ThumbsDown, MessageCircle, History, Minus, List, Trash2, Printer, Sun, Star, Download, Receipt, CalendarX, Clock,
 } from "lucide-react";
@@ -38,6 +38,7 @@ import { BUSINESSES, REVIEW_LINKS, BANK_DETAILS, HEARD_FROM_OPTIONS } from "@/li
 import * as XLSX from "xlsx";
 import { BookingShareActions } from "./BookingShareActions";
 import { SupplierInvoicesTab } from "./SupplierInvoicesTab";
+import { extractFrames, extractAudioChunks, clock } from "@/lib/videoFrames";
 
 // ============================================================
 // Shared constants & helpers
@@ -10024,6 +10025,95 @@ function DictateField({ label, value, onChange, rows = 4, disabled }) {
   );
 }
 
+// "Diagnose from video": the technician picks (or films) a video — straight from
+// the iPhone camera roll works — and the phone/browser pulls out still frames and
+// the audio, the audio is transcribed, and Claude drafts a diagnostic. The draft
+// is shown for checking and only goes into Diagnosis & findings when they add it.
+function VideoDiagnostic({ vehicleReg, vehicleModel, jobTypeName, symptoms, existingFindings, onAdd }) {
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const [notes, setNotes] = useState([]);
+  const [draft, setDraft] = useState(null);
+  const inputRef = useRef(null);
+
+  const run = async (file) => {
+    setBusy(true); setError(""); setNotes([]); setDraft(null);
+    const extra = [];
+    try {
+      setStatus("Reading the video…");
+      const { frames } = await extractFrames(file, { onProgress: (i, n) => setStatus(`Taking pictures from the video (${i}/${n})…`) });
+
+      let transcript = "";
+      try {
+        setStatus("Reading the sound…");
+        const chunks = await extractAudioChunks(file);
+        const parts = [];
+        for (let i = 0; i < chunks.length; i++) {
+          setStatus(`Listening to what was said (${i + 1}/${chunks.length})…`);
+          const fd = new FormData();
+          fd.append("audio", chunks[i].blob, "chunk.wav");
+          const res = await fetch("/api/office/transcribe-audio", { method: "POST", body: fd });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || "Transcription failed");
+          if (data.text?.trim()) parts.push(`[${clock(chunks[i].startSec)}] ${data.text.trim()}`);
+        }
+        transcript = parts.join("\n");
+        if (!transcript) extra.push("No speech was picked up in the video, so this is from the pictures only. Talking while you film makes the result much better.");
+      } catch (e) {
+        extra.push(`Couldn't use the sound (${e.message || "unreadable audio"}), so this is from the pictures only.`);
+      }
+
+      setStatus("Working out the diagnosis…");
+      const res = await fetch("/api/office/video-diagnostic", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ vehicleReg, vehicleModel, jobTypeName, symptoms, existingFindings, transcript, frames }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "The diagnosis failed");
+      setDraft(data.diagnostic);
+    } catch (e) {
+      setError(e.message || "Something went wrong reading the video");
+    }
+    setNotes(extra);
+    setBusy(false);
+    setStatus("");
+  };
+
+  const onPick = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // lets the same video be picked again
+    if (file) run(file);
+  };
+
+  return (
+    <div style={{ marginBottom: 10 }}>
+      <input ref={inputRef} type="file" accept="video/*" onChange={onPick} style={{ display: "none" }} />
+      <button className="jc-btn-sm" type="button" disabled={busy} onClick={() => inputRef.current?.click()} style={busy ? { opacity: 0.6 } : {}}>
+        <Video size={14} /> {busy ? "Reading video…" : "Diagnose from video"}
+      </button>
+      {!busy && !draft && !error && (
+        <span style={{ fontSize: 11, color: "var(--muted)", marginLeft: 8 }}>Pick or film a video (up to about 5 minutes) — talk through what you can see.</span>
+      )}
+      {busy && <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 6 }}>{status} Keep this page open.</div>}
+      {error && <div style={{ fontSize: 12, color: "var(--red)", marginTop: 6 }}>{error}</div>}
+      {draft !== null && (
+        <div style={{ marginTop: 10, padding: 10, border: "1px solid var(--amber)", borderRadius: 8 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: "var(--amber2)", marginBottom: 4 }}>Draft from the video — check it, edit it, then add it</div>
+          {notes.map((n, i) => <div key={i} style={{ fontSize: 12, color: "var(--muted)", marginBottom: 4 }}>{n}</div>)}
+          <textarea className="jc-textarea" rows={12} value={draft} onChange={(e) => setDraft(e.target.value)} />
+          <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+            <button className="jc-btn-sm" type="button" onClick={() => { onAdd(`Video diagnostic (draft from the technician's video):\n${draft.trim()}`); setDraft(null); setNotes([]); }}>
+              <Check size={14} /> Add to Diagnosis & findings
+            </button>
+            <button className="jc-btn-sm" type="button" onClick={() => { setDraft(null); setNotes([]); }}>Discard</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // Everything the workshop pack (job card > "Print workshop pack") needs, read
 // from the job card (registration, make, model) and its linked booking (booked
 // jobs and parts). Ingenium timing chain jobs get the Ingenium tick sheet; any
@@ -10290,7 +10380,15 @@ function JobCardDetail({ card, booking, jobTypes, parts, onUpdate, onBack, onDel
           <Toggle label="Pre scan completed & emailed" on={card.preDiagnostic.preScanCompleted} onClick={() => setNested("preDiagnostic", "preScanCompleted", !card.preDiagnostic.preScanCompleted)} />
         </div>
 
-        <div className="jc-card"><div className="jc-section-title">Diagnosis & findings</div><DictateField value={card.diagnosisFindings} onChange={(v) => setField("diagnosisFindings", v)} rows={6} /></div>
+        <div className="jc-card">
+          <div className="jc-section-title">Diagnosis & findings</div>
+          <VideoDiagnostic
+            vehicleReg={card.reg || booking?.reg} vehicleModel={[card.make, card.model].filter(Boolean).join(" ") || booking?.vehicleModel}
+            jobTypeName={jobTypes.find((j) => j.id === booking?.jobTypeId)?.name} symptoms={card.symptoms} existingFindings={card.diagnosisFindings}
+            onAdd={(text) => setField("diagnosisFindings", card.diagnosisFindings?.trim() ? `${card.diagnosisFindings.trim()}\n\n${text}` : text)}
+          />
+          <DictateField value={card.diagnosisFindings} onChange={(v) => setField("diagnosisFindings", v)} rows={6} />
+        </div>
 
         <div className="jc-card">
           <div className="jc-section-title">Technical write-up (warranty / legal)</div>
