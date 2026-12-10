@@ -2692,8 +2692,8 @@ function OutstandingPartsPrintout({ rows }) {
             {rows.map((r) => (
               <tr key={r.id}>
                 {OP_KEYS.map((k) => (
-                  <td key={k} style={{ padding: "5px 8px", borderBottom: "1px solid #ccc", color: k === "dueLabel" && r.overdue ? "#b3261e" : "#000", fontWeight: k === "dueLabel" && r.overdue ? 700 : 400 }}>
-                    {r[k]}{k === "dueLabel" && r.overdue ? " (overdue)" : ""}
+                  <td key={k} style={{ padding: "5px 8px", borderBottom: "1px solid #ccc", color: "#000" }}>
+                    {r[k]}
                   </td>
                 ))}
               </tr>
@@ -3262,8 +3262,7 @@ function stillToFinishRows(bookings, jobTypes) {
 
 // Every stock order placed but not yet delivered, with its supplier — so
 // office can see in one place what's still owed and by when. Soonest due
-// date first (an overdue one is already in the past, so it naturally sorts
-// to the top); orders with no due date set sort to the very end instead of
+// date first; orders with no due date set sort to the very end instead of
 // jumping the queue.
 function outstandingPartsRows(stockBatches, parts) {
   const partIndex = Object.fromEntries(parts.map((p) => [p.id, p.name]));
@@ -3283,7 +3282,6 @@ function outstandingPartsRows(stockBatches, parts) {
       supplier: b.supplier || "—",
       orderedLabel: fmtDate(b.orderedAt.slice(0, 10)),
       dueLabel: b.dueDate ? fmtDate(b.dueDate) : "—",
-      overdue: !!(b.dueDate && b.dueDate < todayISO()),
     }));
 }
 
@@ -6999,7 +6997,6 @@ function StockPartRow({ r, open, onToggle, pendingByPart, deliveredByPart, amend
                 ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                     {pendingByPart[r.id].map((b) => {
-                      const overdue = b.dueDate && b.dueDate < todayISO();
                       if (editingBatchId === b.id) {
                         return (
                           <div key={b.id} style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12, flexWrap: "wrap" }}>
@@ -7017,8 +7014,7 @@ function StockPartRow({ r, open, onToggle, pendingByPart, deliveredByPart, amend
                           {b.supplier && <span style={{ color: "var(--muted)" }}>from {b.supplier}</span>}
                           <span style={{ color: "var(--muted)" }}>({daysAgo(b.orderedAt)}d ago)</span>
                           {b.dueDate && (
-                            <span style={overdue ? { color: "var(--red)", fontWeight: 700 } : { color: "var(--muted)" }}>
-                              {overdue && <AlertTriangle size={10} style={{ display: "inline", marginRight: 2 }} />}
+                            <span style={{ color: "var(--muted)" }}>
                               due {fmtDate(b.dueDate)}
                             </span>
                           )}
