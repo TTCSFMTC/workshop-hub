@@ -3083,7 +3083,7 @@ function toggleCollectedComplete(booking, updateBooking, jobTypes) {
   if (turningOn && booking.phone) window.open(whatsappLink(booking.phone, booking.workshopCompleted ? collectionThankYouMessage(booking, jobTypes) : completedAndCollectedMessage(booking, jobTypes)), "_blank");
 }
 
-function TrafficLightButtons({ booking, updateBooking, showCollected = true, onMarkArrived, jobTypes }) {
+function TrafficLightButtons({ booking, updateBooking, showCollected = true, onMarkArrived, jobTypes, onSend }) {
   return (
     <div style={{ display: "flex", gap: 8 }}>
       <TrafficLightButton
@@ -3106,6 +3106,13 @@ function TrafficLightButtons({ booking, updateBooking, showCollected = true, onM
           on={booking.completed} color="var(--green)" textOn="#fff" label="COMP"
           title={booking.completed ? "Mark as not yet collected" : "Mark collected — counts in Profitability"}
           onClick={() => toggleCollectedComplete(booking, updateBooking, jobTypes)}
+        />
+      )}
+      {onSend && (
+        <TrafficLightButton
+          on={!!booking.findingsSentAt} color="#4da3ff" textOn="#06121f" label="SEND"
+          title={booking.findingsSentAt ? "Invoice + findings already emailed to the customer — click to review or send again" : "Send the customer their invoice and the diagnostic findings (you read and approve it first)"}
+          onClick={() => onSend(booking)}
         />
       )}
     </div>
@@ -3697,6 +3704,7 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
   // anything — this makes it open as a full-screen overlay instead.
   const [mobileDayOpen, setMobileDayOpen] = useState(false);
   const [intakeBooking, setIntakeBooking] = useState(null);
+  const [sendBookingId, setSendBookingId] = useState(null);
   // A collected job is done and out the door — the full card (symptoms,
   // parts used, edit/print/no-show icons, share links) is just noise once
   // that's happened, so it collapses down to the name, the traffic-light
@@ -3923,7 +3931,7 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
                       <Ban size={12} /> No-show
                     </div>
                   )}
-                  <TrafficLightButtons booking={b} updateBooking={updateBooking} onMarkArrived={setIntakeBooking} jobTypes={jobTypes} />
+                  <TrafficLightButtons booking={b} updateBooking={updateBooking} onMarkArrived={setIntakeBooking} jobTypes={jobTypes} onSend={(bk) => setSendBookingId(bk.id)} />
                   {/* Left-aligned, directly under the name — not pushed to the far right edge of
                       the card, which was unreachable one-handed on the mobile/iPad layout. */}
                   {!minimised && (
@@ -4049,6 +4057,14 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
         </div>
       </div>
       </div>
+      {sendBookingId && bookings.find((x) => x.id === sendBookingId) && (
+        <SendInvoiceFindingsModal
+          booking={bookings.find((x) => x.id === sendBookingId)}
+          jobTypes={jobTypes} parts={parts}
+          updateBooking={updateBooking}
+          onClose={() => setSendBookingId(null)}
+        />
+      )}
       {intakeBooking && (
         <IntakeConfirmationModal
           booking={intakeBooking}
@@ -4057,6 +4073,112 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
           onConfirmed={() => setIntakeBooking(null)}
         />
       )}
+    </div>
+  );
+}
+
+// The SEND step: the customer gets their invoice (PDF attached) plus a plain-
+// English version of the diagnostic findings. The AI only drafts; nothing is
+// emailed until the office has read the text, edited it if needed and ticked
+// "I've read this and it's OK to send".
+function SendInvoiceFindingsModal({ booking, jobTypes, parts, updateBooking, onClose }) {
+  const [to, setTo] = useState(String(booking.email || "").replace(/^mailto:/i, "").trim());
+  const [text, setText] = useState(booking.findingsSentText || "");
+  const [drafting, setDrafting] = useState(!booking.findingsSentText);
+  const [note, setNote] = useState("");
+  const [approved, setApproved] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState(null);
+
+  const draft = async () => {
+    setDrafting(true); setError(""); setNote("");
+    try {
+      const res = await fetch("/api/office/send-invoice-findings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "draft", bookingId: booking.id }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) setError(data.error || "Couldn't draft the wording.");
+      else { setText(data.draft || ""); if (data.note) setNote(data.note); setApproved(false); }
+    } catch { setError("Couldn't draft the wording — check your connection."); }
+    setDrafting(false);
+  };
+  useEffect(() => { if (!booking.findingsSentText) draft(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const createInvoice = async () => {
+    setCreating(true); setError("");
+    const { data, error: err } = await sendBookingToZoho(booking, jobTypes, parts);
+    if (err) setError(err);
+    else updateBooking(booking.id, { zohoInvoiceId: data.invoiceId, zohoInvoiceNumber: data.invoiceNumber, zohoInvoiceUrl: data.invoiceUrl });
+    setCreating(false);
+  };
+  const send = async () => {
+    setSending(true); setError("");
+    try {
+      const res = await fetch("/api/office/send-invoice-findings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "send", bookingId: booking.id, to: to.trim(), text, approved: true }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) setError(data.error || "It couldn't be sent.");
+      else { updateBooking(booking.id, { findingsSentAt: data.sentAt, findingsSentText: text, findingsSentTo: data.to }); setDone(data.to); }
+    } catch { setError("It couldn't be sent — check your connection and try again."); }
+    setSending(false);
+  };
+
+  const hasInvoice = !!booking.zohoInvoiceId;
+  const canSend = hasInvoice && !!to.trim() && !!text.trim() && approved && !sending && !drafting;
+  return (
+    <div className="wb-modal-backdrop" onClick={onClose}>
+      <div className="wb-modal" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+        <div style={{ padding: 16, borderBottom: "1px solid var(--line)", fontWeight: 700 }}>
+          Send invoice + diagnostic — {booking.customerName || "customer"} {booking.reg ? `· ${booking.reg}` : ""}
+        </div>
+        <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
+          {done ? (
+            <>
+              <div style={{ color: "var(--green)", fontWeight: 600 }}><Check size={14} style={{ display: "inline", marginRight: 4 }} />Sent to {done}.</div>
+              <div style={{ fontSize: 12, color: "var(--muted)" }}>Invoice {booking.zohoInvoiceNumber ? `#${booking.zohoInvoiceNumber} ` : ""}attached, with the findings below. A copy went to the office inbox.</div>
+              <div style={{ background: "var(--panel2)", borderRadius: 8, padding: 10, fontSize: 13, whiteSpace: "pre-wrap" }}>{text}</div>
+              <button className="wb-btn" onClick={onClose}>Close</button>
+            </>
+          ) : (
+            <>
+              {booking.findingsSentAt && (
+                <div style={{ fontSize: 12, color: "var(--muted)", background: "var(--panel2)", borderRadius: 6, padding: "6px 8px" }}>
+                  Already sent to {booking.findingsSentTo || "the customer"} on {new Date(booking.findingsSentAt).toLocaleDateString("en-GB")}. Sending again will email them a second copy.
+                </div>
+              )}
+              <div style={{ fontSize: 13 }}>
+                <strong>1. Invoice:</strong>{" "}
+                {hasInvoice
+                  ? <span style={{ color: "var(--green)" }}><Check size={12} style={{ display: "inline" }} /> Zoho invoice {booking.zohoInvoiceNumber ? `#${booking.zohoInvoiceNumber}` : ""} ready — attached as a PDF</span>
+                  : (
+                    <span>
+                      not created yet.{" "}
+                      <button className="wb-btn-ghost" onClick={createInvoice} disabled={creating || !booking.jobValue}>{creating ? "Creating…" : "Create Zoho invoice"}</button>
+                      {!booking.jobValue && <span style={{ color: "var(--red)", fontSize: 12 }}> Enter the job value first (Job pricing).</span>}
+                    </span>
+                  )}
+              </div>
+              <div><label className="wb-label">Customer email</label><input className="wb-input" type="email" value={to} onChange={(e) => setTo(e.target.value)} placeholder="name@example.com" /></div>
+              <div>
+                <label className="wb-label" style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span>2. What we found (the customer sees this — edit freely)</span>
+                  <span style={{ cursor: "pointer", color: "var(--accent)" }} onClick={() => !drafting && draft()}>{drafting ? "Drafting…" : "Redraft from job card"}</span>
+                </label>
+                <textarea className="wb-input" rows={9} style={{ width: "100%", fontFamily: "inherit", lineHeight: 1.45 }} value={drafting ? "Drafting from the job card findings…" : text} disabled={drafting} onChange={(e) => { setText(e.target.value); setApproved(false); }} />
+                {note && <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>{note}</div>}
+              </div>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 13, cursor: "pointer", background: approved ? "rgba(61,184,106,0.12)" : "var(--panel2)", borderRadius: 8, padding: 10 }}>
+                <input type="checkbox" checked={approved} onChange={(e) => setApproved(e.target.checked)} style={{ marginTop: 2 }} />
+                <span><strong>I&apos;ve read this and it&apos;s OK to send.</strong> It goes to the customer exactly as shown above, with the invoice.</span>
+              </label>
+              {error && <div style={{ color: "var(--red)", fontSize: 13 }}>{error}</div>}
+              <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                <button className="wb-btn-ghost" onClick={onClose}>Cancel</button>
+                <button className="wb-btn" onClick={send} disabled={!canSend}>{sending ? "Sending…" : "Send invoice + findings"}</button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
