@@ -478,6 +478,17 @@ Postcode: ${b.postcode || ""}
 Please could you let me know a price and whether you're able to do this?`;
 }
 
+function invoiceFindingsMessage(b, jobTypes, invoiceUrl, findingsUrl) {
+  const veh = [b.vehicleModel, b.reg].filter(Boolean).join(" ");
+  return `Hi ${firstName(b.customerName)}, thanks for choosing ${b.business || "us"}.${veh ? ` Here are the documents for your ${veh}:` : " Here are your documents:"}
+
+Your invoice (PDF): ${invoiceUrl}
+
+What we found (PDF): ${findingsUrl}
+
+Any questions, just reply here.`;
+}
+
 function workshopCompletedMessage(b) {
   return `Great news ${firstName(b.customerName)}, your vehicle has been completed! It's ready for collection whenever's convenient for you — please contact the office to arrange a time, or if you have any questions.
 
@@ -3111,7 +3122,7 @@ function TrafficLightButtons({ booking, updateBooking, showCollected = true, onM
       {onSend && (
         <TrafficLightButton
           on={!!booking.findingsSentAt} color="#4da3ff" textOn="#06121f" label="SEND"
-          title={booking.findingsSentAt ? "Invoice + findings already emailed to the customer — click to review or send again" : "Send the customer their invoice and the diagnostic findings (you read and approve it first)"}
+          title={booking.findingsSentAt ? "Invoice + findings already sent to the customer — click to review or send again" : "Send the customer their invoice and the diagnostic findings (you read and approve it first)"}
           onClick={() => onSend(booking)}
         />
       )}
@@ -4082,7 +4093,7 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
 // emailed until the office has read the text, edited it if needed and ticked
 // "I've read this and it's OK to send".
 function SendInvoiceFindingsModal({ booking, jobTypes, parts, updateBooking, onClose }) {
-  const [to, setTo] = useState(String(booking.email || "").replace(/^mailto:/i, "").trim());
+  const [to, setTo] = useState(String(booking.phone || "").trim());
   const [text, setText] = useState(booking.findingsSentText || "");
   const [drafting, setDrafting] = useState(!booking.findingsSentText);
   const [note, setNote] = useState("");
@@ -4090,7 +4101,7 @@ function SendInvoiceFindingsModal({ booking, jobTypes, parts, updateBooking, onC
   const [sending, setSending] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
-  const [done, setDone] = useState(null);
+  const [done, setDone] = useState(null); // { to, invoiceUrl, findingsUrl }
 
   const draft = async () => {
     setDrafting(true); setError(""); setNote("");
@@ -4117,7 +4128,7 @@ function SendInvoiceFindingsModal({ booking, jobTypes, parts, updateBooking, onC
       const res = await fetch("/api/office/send-invoice-findings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "send", bookingId: booking.id, to: to.trim(), text, approved: true }) });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) setError(data.error || "It couldn't be sent.");
-      else { updateBooking(booking.id, { findingsSentAt: data.sentAt, findingsSentText: text, findingsSentTo: data.to }); setDone(data.to); }
+      else { updateBooking(booking.id, { findingsSentAt: data.sentAt, findingsSentText: text, findingsSentTo: data.to }); setDone({ to: data.to, invoiceUrl: data.invoiceUrl, findingsUrl: data.findingsUrl }); }
     } catch { setError("It couldn't be sent — check your connection and try again."); }
     setSending(false);
   };
@@ -4133,8 +4144,9 @@ function SendInvoiceFindingsModal({ booking, jobTypes, parts, updateBooking, onC
         <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
           {done ? (
             <>
-              <div style={{ color: "var(--green)", fontWeight: 600 }}><Check size={14} style={{ display: "inline", marginRight: 4 }} />Sent to {done}.</div>
-              <div style={{ fontSize: 12, color: "var(--muted)" }}>Invoice {booking.zohoInvoiceNumber ? `#${booking.zohoInvoiceNumber} ` : ""}attached, with the findings below. A copy went to the office inbox.</div>
+              <div style={{ color: "var(--green)", fontWeight: 600 }}><Check size={14} style={{ display: "inline", marginRight: 4 }} />Both PDFs are ready — tap to send them on WhatsApp.</div>
+              <a className="wb-btn" href={whatsappLink(done.to, invoiceFindingsMessage(booking, jobTypes, done.invoiceUrl, done.findingsUrl))} target="_blank" rel="noopener noreferrer" style={{ background: "#25D366", color: "#0b1a10", textDecoration: "none", textAlign: "center" }}>Open WhatsApp to {done.to}</a>
+              <div style={{ fontSize: 12, color: "var(--muted)" }}>The message contains a link to the invoice PDF{booking.zohoInvoiceNumber ? ` (#${booking.zohoInvoiceNumber})` : ""} and a link to the findings PDF. The links are private to anyone without them.</div>
               <div style={{ background: "var(--panel2)", borderRadius: 8, padding: 10, fontSize: 13, whiteSpace: "pre-wrap" }}>{text}</div>
               <button className="wb-btn" onClick={onClose}>Close</button>
             </>
@@ -4142,7 +4154,7 @@ function SendInvoiceFindingsModal({ booking, jobTypes, parts, updateBooking, onC
             <>
               {booking.findingsSentAt && (
                 <div style={{ fontSize: 12, color: "var(--muted)", background: "var(--panel2)", borderRadius: 6, padding: "6px 8px" }}>
-                  Already sent to {booking.findingsSentTo || "the customer"} on {new Date(booking.findingsSentAt).toLocaleDateString("en-GB")}. Sending again will email them a second copy.
+                  Already sent to {booking.findingsSentTo || "the customer"} on {new Date(booking.findingsSentAt).toLocaleDateString("en-GB")}. Sending again will send them a second copy.
                 </div>
               )}
               <div style={{ fontSize: 13 }}>
@@ -4157,7 +4169,7 @@ function SendInvoiceFindingsModal({ booking, jobTypes, parts, updateBooking, onC
                     </span>
                   )}
               </div>
-              <div><label className="wb-label">Customer email</label><input className="wb-input" type="email" value={to} onChange={(e) => setTo(e.target.value)} placeholder="name@example.com" /></div>
+              <div><label className="wb-label">Customer WhatsApp number</label><input className="wb-input" type="tel" value={to} onChange={(e) => setTo(e.target.value)} placeholder="07…" /></div>
               <div>
                 <label className="wb-label" style={{ display: "flex", justifyContent: "space-between" }}>
                   <span>2. What we found (the customer sees this — edit freely)</span>
@@ -4168,12 +4180,12 @@ function SendInvoiceFindingsModal({ booking, jobTypes, parts, updateBooking, onC
               </div>
               <label style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 13, cursor: "pointer", background: approved ? "rgba(61,184,106,0.12)" : "var(--panel2)", borderRadius: 8, padding: 10 }}>
                 <input type="checkbox" checked={approved} onChange={(e) => setApproved(e.target.checked)} style={{ marginTop: 2 }} />
-                <span><strong>I&apos;ve read this and it&apos;s OK to send.</strong> It goes to the customer exactly as shown above, with the invoice.</span>
+                <span><strong>I&apos;ve read this and it&apos;s OK to send.</strong> It goes to the customer exactly as shown above, as a PDF with the invoice PDF.</span>
               </label>
               {error && <div style={{ color: "var(--red)", fontSize: 13 }}>{error}</div>}
               <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
                 <button className="wb-btn-ghost" onClick={onClose}>Cancel</button>
-                <button className="wb-btn" onClick={send} disabled={!canSend}>{sending ? "Sending…" : "Send invoice + findings"}</button>
+                <button className="wb-btn" onClick={send} disabled={!canSend}>{sending ? "Preparing PDFs…" : "Make PDFs + WhatsApp"}</button>
               </div>
             </>
           )}
