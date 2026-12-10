@@ -70,7 +70,7 @@ export async function POST(request) {
     let invoiceUrl, findingsUrl;
     try {
       const invoicePdf = await downloadInvoicePdf(orgId, booking.zoho_invoice_id);
-      const { data: card } = await supabase.from("job_cards").select("make, model").eq("booking_id", booking.id).maybeSingle();
+      const { data: card } = await supabase.from("job_cards").select("make, model, mileage_in, mileage_out").eq("booking_id", booking.id).maybeSingle();
       let jobTypeName = null;
       if (booking.job_type_id) {
         const { data: jt } = await supabase.from("job_types").select("name").eq("id", booking.job_type_id).maybeSingle();
@@ -78,7 +78,7 @@ export async function POST(request) {
       }
       const findingsPdf = await generateCustomerFindingsPdf({
         business: booking.business, customerName: booking.customer_name, reg: booking.reg,
-        vehicleModel: [card?.make, card?.model].filter(Boolean).join(" "), jobTypeName, text,
+        vehicleModel: [card?.make, card?.model].filter(Boolean).join(" "), jobTypeName, text, mileageIn: card?.mileage_in, mileageOut: card?.mileage_out,
       });
       const label = booking.reg || booking.customer_name || "vehicle";
       const [inv, fnd] = await Promise.all([
