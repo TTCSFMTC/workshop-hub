@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { buildLecWeeklyJobs, todayUK, LEC_TO, LEC_CC } from "@/lib/lecWeekly";
+import { buildLecWeeklyJobs, commitLecHolds, todayUK, LEC_TO, LEC_CC } from "@/lib/lecWeekly";
 import { sendLecWeeklyJobsEmail } from "@/lib/resend";
 
 // Runs from Vercel Cron (see vercel.json) every Saturday morning: emails
@@ -35,6 +35,7 @@ export async function GET(request) {
       return NextResponse.json({ ok: true, test: true, sentTo: testTo, total: result.total });
     }
     await sendLecWeeklyJobsEmail({ to: LEC_TO, cc: LEC_CC, ...result });
+    await commitLecHolds(result.newHolds); // only now the email has gone: use up the held-back kits
     return NextResponse.json({ ok: true, sentTo: LEC_TO, mode, total: result.total });
   } catch (e) {
     console.error("lec weekly email failed", e);
