@@ -46,6 +46,11 @@ const REORDER_WEEKS = 1;
 // Engine oil takes 10 days from ordering to arrive, so it's flagged for reorder
 // when there's less than 10 days' cover left, not the usual 1 week.
 const OIL_LEAD_DAYS = 10;
+// The 0W-30 (main workshop oil) is reordered when the shelf gets down to this
+// many litres, because it takes OIL_LEAD_DAYS to arrive and a drum order is the
+// only way to stay ahead of the jobs.
+const OIL_ORDER_AT_LITRES = 200;
+const isMainOil = (p) => isEngineOilPart(p) && /0w-?30/i.test(p?.name || "");
 // Everything else Ingenium (kits, VVT pulleys, gaskets, filters) takes a week to arrive.
 const INGENIUM_LEAD_DAYS = (kind) => (kind === "oil" ? OIL_LEAD_DAYS : 7);
 const isEngineOilPart = (p) => /oil/i.test(p?.name || "") && /litre|ltr/i.test(p?.unit || "") && !/gear|filter|pump|seal|pick/i.test(p?.name || "");
@@ -2296,6 +2301,7 @@ function OfficeMode({
         ))}
       </div>
       <div className="wb-body">
+        {["calendar", "stock", "ingstock"].includes(tab) && <OilOrderBanner rows={stockRows} />}
         {tab === "calendar" && (
           <CalendarTab monthCursor={monthCursor} setMonthCursor={setMonthCursor} bookings={bookings} selectedDay={selectedDay} setSelectedDay={setSelectedDay}
             onNewBooking={() => setShowNewBooking(true)} onProvisionalBooking={() => setShowProvisionalBooking(true)} onRebook={(seed) => { setRebookSeed(seed || null); setRebookOpen(true); }} onEditBooking={(b) => setEditingBooking(b)} onPrintJob={setPrintJob}
@@ -3651,7 +3657,7 @@ function IngeniumStockSummary({ rows, shortfallByPart }) {
         </tbody>
       </table>
       <div style={{ marginTop: 10, fontSize: 12, padding: "8px 10px", borderRadius: 6, border: `1px solid ${oilShort && orderBy <= todayISO() ? "var(--red)" : "var(--line)"}`, background: "var(--panel2)" }}>
-        <strong>Oil takes {OIL_LEAD_DAYS} days from ordering.</strong>{" "}
+        <strong>Oil takes {OIL_LEAD_DAYS} days from ordering — order when the 0W-30 reaches {OIL_ORDER_AT_LITRES} L.</strong>{" "}
         {oilShort
           ? (orderBy <= todayISO()
               ? <span style={{ color: "var(--red)", fontWeight: 700 }}>Order oil now — jobs from {fmtDate(oilShort.date)} are ≈ {Math.ceil(oilShort.shortBy)} L short.</span>
@@ -4455,6 +4461,33 @@ function TwoDayReminderBanner({ bookings, updateBooking }) {
             </button>
           </div>
         ))}
+      </div>
+    </div>
+  );
+}
+
+// Engine oil warning: as soon as the 0W-30 is down to OIL_ORDER_AT_LITRES, order
+// more — it takes OIL_LEAD_DAYS to arrive. Quiet while stock is above that, or
+// once an order for it is already on the way.
+function OilOrderBanner({ rows }) {
+  const oil = rows.find(isMainOil);
+  if (!oil || oil.stock > OIL_ORDER_AT_LITRES) return null;
+  const onOrder = oil.onOrder || 0;
+  const arrive = addDaysISO(todayISO(), OIL_LEAD_DAYS);
+  if (onOrder > 0) {
+    return (
+      <div className="wb-panel" style={{ marginBottom: 12, fontSize: 13 }}>
+        <strong>Oil:</strong> {Math.round(oil.stock)} L on the shelf, {Math.round(onOrder)} L on order — nothing more to do.
+      </div>
+    );
+  }
+  return (
+    <div className="wb-panel" style={{ marginBottom: 12, borderColor: "var(--red)" }}>
+      <div style={{ fontWeight: 700, fontSize: 13, display: "flex", alignItems: "center", gap: 8, color: "var(--red)" }}>
+        <AlertTriangle size={15} /> Order oil now — {oil.name.trim()} is down to {Math.round(oil.stock)} L
+      </div>
+      <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>
+        We reorder at {OIL_ORDER_AT_LITRES} L and it takes {OIL_LEAD_DAYS} days to arrive (an order today lands about {fmtDate(arrive)}). Nothing is on order yet. Record the order on the Stock tab when it's placed.
       </div>
     </div>
   );
