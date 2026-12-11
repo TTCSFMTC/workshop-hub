@@ -3732,6 +3732,7 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
       <PendingApprovalBanner jobApprovals={jobApprovals} jobCards={jobCards} bookings={bookings} jobTypes={jobTypes} updateJobApproval={updateJobApproval} removeJobApproval={removeJobApproval} />
       <TwoDayReminderBanner bookings={bookings} updateBooking={updateBooking} />
       <PaymentAssistCallBanner bookings={bookings} updateBooking={updateBooking} />
+      <GpTurboBanner bookings={bookings} jobTypes={jobTypes} updateBooking={updateBooking} />
       <FollowUpBanner bookings={bookings} updateBooking={updateBooking} />
       <ReviewFollowUpBanner bookings={bookings} updateBooking={updateBooking} />
       {sendFormOpen && <SendBookingFormModal date={selectedDay || todayISO()} jobTypes={jobTypes} brands={brands || []} onHold={addBooking} onClose={() => setSendFormOpen(false)} />}
@@ -4624,6 +4625,62 @@ function OilOrderBanner({ rows }) {
       <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>
         We reorder at {OIL_ORDER_AT_LITRES} L and it takes {OIL_LEAD_DAYS} days to arrive (an order today lands about {fmtDate(arrive)}). Nothing is on order yet. Record the order on the Stock tab when it's placed.
       </div>
+    </div>
+  );
+}
+
+// Turbo jobs go to GP Turbochargers, not Lymm Engine Components. Nothing is
+// emailed until the office presses Send here (an old turbo has to go back).
+const isTurboJobName = (n) => /turbo/i.test(n || "") && !/rebuild/i.test(n || "");
+function GpTurboBanner({ bookings, jobTypes, updateBooking }) {
+  const [busyId, setBusyId] = useState(null);
+  const [error, setError] = useState("");
+  const rows = useMemo(() => {
+    const today = todayISO();
+    const nameOf = (id) => jobTypes.find((j) => j.id === id)?.name || "";
+    return bookings
+      .filter((b) => b.date && b.date >= today && !b.provisional && !b.completed && !b.workshopCompleted && !b.noShow && !b.customerCancelled && b.turboRequestedDate !== b.date)
+      .map((b) => ({ b, turbos: [nameOf(b.jobTypeId), ...(b.extraJobTypeIds || []).map(nameOf)].filter(isTurboJobName) }))
+      .filter((r) => r.turbos.length)
+      .sort((x, y) => x.b.date.localeCompare(y.b.date));
+  }, [bookings, jobTypes]);
+  if (rows.length === 0) return null;
+  const send = async (b) => {
+    if (!confirm(`Email GP Turbochargers (Sandy) asking for a turbo for ${b.reg || "this car"} ${b.vehicleModel || ""}, coming in ${fmtDate(b.date)}?\n\nRemember the old turbo has to go back to them.`)) return;
+    setBusyId(b.id); setError("");
+    try {
+      const res = await fetch("/api/office/gp-turbo", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ bookingId: b.id }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) throw new Error(data.error || "Couldn't send");
+      updateBooking(b.id, { turboRequestedDate: b.date });
+    } catch (e) { setError(e?.message || "Couldn't send"); }
+    setBusyId(null);
+  };
+  return (
+    <div className="wb-panel" style={{ borderColor: "var(--amber)" }}>
+      <div style={{ fontWeight: 700, fontSize: 13, display: "flex", alignItems: "center", gap: 8, marginBottom: 4, color: "var(--amber2)" }}>
+        <Mail size={15} /> Turbo to ask GP Turbochargers for ({rows.length})
+      </div>
+      <div style={{ color: "var(--muted)", fontSize: 12, marginBottom: 10 }}>Nothing is sent until you press Send. Remember the old turbo has to go back to them.</div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        {rows.map(({ b, turbos }) => (
+          <div key={b.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <div style={{ fontSize: 13 }}>
+              <strong className="wh-mono">{b.reg || "No reg"}</strong> {b.vehicleModel || ""}
+              <div style={{ color: "var(--muted)", fontSize: 12 }}>{turbos.join(" + ")} — in {fmtDate(b.date)}{b.turboRequestedDate ? " (date changed since GP were asked)" : ""}</div>
+            </div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <button className="wb-btn" style={{ padding: "8px 12px", minHeight: 32 }} disabled={busyId === b.id} onClick={() => send(b)}>
+                <Mail size={13} /> {busyId === b.id ? "Sending…" : "Send to GP Turbochargers"}
+              </button>
+              <button className="wb-btn-ghost" style={{ padding: "8px 12px", minHeight: 32 }} title="Already sorted it (phone call etc.) — stop showing this" onClick={() => updateBooking(b.id, { turboRequestedDate: b.date })}>
+                <Check size={13} /> Already asked
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+      {error && <div style={{ color: "#e2574c", fontSize: 12, marginTop: 8 }}>{error}</div>}
     </div>
   );
 }
