@@ -9999,9 +9999,11 @@ function WorkshopHome({ bookings, jobTypes, parts, jobCards, onOpenCard, onCreat
   const partsIndex = useMemo(() => Object.fromEntries(parts.map((p) => [p.id, p.name])), [parts]);
 
   const matches = useMemo(() => {
+    // Registration (spaces ignored) or the customer's surname (last word of their name).
     const q = query.trim().toLowerCase().replace(/\s+/g, "");
     if (!q) return [];
-    return bookings.filter((b) => (b.reg || "").toLowerCase().replace(/\s+/g, "").includes(q)).sort((a, b) => (a.date < b.date ? 1 : -1));
+    const surname = (b) => (b.customerName || "").trim().toLowerCase().split(/\s+/).pop() || "";
+    return bookings.filter((b) => (b.reg || "").toLowerCase().replace(/\s+/g, "").includes(q) || surname(b).includes(q)).sort((a, b) => (a.date < b.date ? 1 : -1));
   }, [bookings, query]);
 
   // Cards with a "required by" date float to the top, soonest first, so the
@@ -10022,16 +10024,16 @@ function WorkshopHome({ bookings, jobTypes, parts, jobCards, onOpenCard, onCreat
   return (
     <div style={{ padding: 20, maxWidth: 640, margin: "0 auto" }}>
       <div style={{ marginBottom: 18 }}>
-        <label className="jc-label">Find a vehicle by registration</label>
+        <label className="jc-label">Find a vehicle by registration or customer surname</label>
         <div style={{ position: "relative" }}>
           <Search size={18} style={{ position: "absolute", left: 14, top: 17, color: "var(--muted)" }} />
-          <input className="jc-input" style={{ paddingLeft: 42, fontSize: 18 }} placeholder="e.g. YH19 KLM" value={query} onChange={(e) => setQuery(e.target.value.toUpperCase())} autoFocus />
+          <input className="jc-input" style={{ paddingLeft: 42, fontSize: 18 }} placeholder="Reg (YH19 KLM) or surname" value={query} onChange={(e) => setQuery(e.target.value.toUpperCase())} autoFocus />
         </div>
       </div>
 
       {query && (
         <div style={{ display: "flex", flexDirection: "column", gap: 12, marginBottom: 24 }}>
-          {matches.length === 0 && <div style={{ color: "var(--muted)", fontSize: 14, textAlign: "center", padding: "20px 0" }}>No booking found for that registration.</div>}
+          {matches.length === 0 && <div style={{ color: "var(--muted)", fontSize: 14, textAlign: "center", padding: "20px 0" }}>No booking found for that registration or surname.</div>}
           {matches.map((b) => {
             const jt = jobTypes.find((j) => j.id === b.jobTypeId);
             const existingCard = jobCards.find((c) => c.bookingId === b.id);
