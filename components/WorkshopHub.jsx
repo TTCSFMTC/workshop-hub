@@ -1199,6 +1199,21 @@ export default function WorkshopHub() {
 
     if (!newBooking.provisional) notifyLec(newBooking.id, "new");
 
+    // A real booking for someone we were only holding a provisional day for
+    // (booking form sent by WhatsApp, then they came back): same mobile number
+    // means the hold was for this job, so drop it. If both have a reg and the
+    // regs differ it's a different car, so the hold stays.
+    if (!newBooking.provisional) {
+      const digits = (v) => String(v || "").replace(/\D/g, "").slice(-10);
+      const regKey = (v) => String(v || "").toLowerCase().replace(/\s+/g, "");
+      const ph = digits(newBooking.phone);
+      if (ph.length === 10) {
+        const holds = bookings.filter((x) => x.provisional && x.id !== newBooking.id && !x.completed && !x.customerCancelled
+          && digits(x.phone) === ph && !(regKey(x.reg) && regKey(newBooking.reg) && regKey(x.reg) !== regKey(newBooking.reg)));
+        for (const h of holds) await removeBooking(h.id);
+      }
+    }
+
     const googleEventId = await syncBookingToGoogle({ googleEventId: null, date: newBooking.date, days: newBooking.days, jobTypeName: jt?.name, colorId: jt?.color });
     if (googleEventId) {
       setBookings((prev) => prev.map((b) => (b.id === newBooking.id ? { ...b, googleEventId } : b)));
