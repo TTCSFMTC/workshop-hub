@@ -460,9 +460,12 @@ function reminderMessage(b) {
   const reminder = b.business === "Timing Chain Specialists"
     ? "just a reminder, please make sure your locking wheel nut is left in the centre cupholder ready for our collection driver."
     : "just a reminder, please bring your locking wheel nut. We'll meet you in reception at 10am, or at the time previously arranged.";
+  // Customers who drive in need the parking warning; TCS cars are collected by our driver.
+  const parking = b.business === "Timing Chain Specialists" ? ""
+    : "\n\nPlease do not park across numbers 26 or 28 — both have articulated lorries and flat bed rubble trucks coming and going, so there is a high risk of damage.";
   return `Hello ${firstName(b.customerName)},
 
-I hope you are well, just checking in before we finalise the details — ${reminder} Just let us know if anything has changed since we booked you in.
+I hope you are well, just checking in before we finalise the details — ${reminder} Just let us know if anything has changed since we booked you in.${parking}
 
 Our address is:
 Warrington 4x4 / The Timing Chain Specialists,
