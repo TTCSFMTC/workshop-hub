@@ -332,6 +332,8 @@ I can confirm your vehicle${b.reg ? ` (${b.reg})` : ""} is booked in on ${fmtDat
 
 We've agreed a retail price of £${(b.jobValue || 0).toFixed(2)} for this work.
 
+The forms of payment we accept are cash, bank transfer or Payment Assist.
+
 Between now and then, if anything changes or comes up, please just let us know.
 
 Our address is:
