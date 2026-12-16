@@ -7830,7 +7830,7 @@ function WeeklyPartsModal({ bookings, jobTypes, stockRows, onClose }) {
     .map((b) => ({
       booking: b,
       jobName: [b.jobTypeId, ...(b.extraJobTypeIds || [])].map((id) => jobTypes.find((j) => j.id === id)?.name).filter(Boolean).join(" + "),
-      lines: fullBookingBom(b, jobTypes).filter((l) => !/^labour hours$/i.test((partById[l.partId]?.name || "").trim())),
+      lines: fullBookingBom(b, jobTypes).filter((l) => !/^labour hours\b/i.test((partById[l.partId]?.name || "").trim())),
     })), [bookings, weekStart, weekEnd, jobTypes, partById]);
 
   // One row per registration with the oil filter(s) its job uses.
@@ -8061,7 +8061,7 @@ function StocktakeModal({ stockRows, receiveStock, addAuditLog, onClose }) {
 
   // Labour Hours is a constant-rate item rather than physical stock, so it
   // never belongs on a shelf count.
-  const countable = useMemo(() => stockRows.filter((r) => !/^labour hours$/i.test(r.name.trim())).sort((a, b) => a.name.localeCompare(b.name)), [stockRows]);
+  const countable = useMemo(() => stockRows.filter((r) => !/^labour hours\b/i.test(r.name.trim())).sort((a, b) => a.name.localeCompare(b.name)), [stockRows]);
   // The 25 parts used on the most finished jobs over the last 90 days (units
   // used breaks ties) — the ones worth checking on the shelves every time.
   const topIds = useMemo(
@@ -10347,7 +10347,7 @@ function workPackProps(card, booking, jobTypes, parts) {
   const partsLines = booking
     ? fullBookingBom(booking, jobTypes)
         .map((l) => { const p = partsIndex[l.partId]; return { partId: l.partId, qty: l.qty, unit: p?.unit || "", name: p?.name || l.partId, partNumber: p?.partNumber || "", stock: p?.stock ?? "" }; })
-        .filter((l) => !/^labour hours$/i.test(l.name.trim()))
+        .filter((l) => !/^labour hours\b/i.test(l.name.trim()))
     : [];
   const ingeniumJt = jts.find((j) => /ingenium/i.test(j.name) && /chain/i.test(j.name));
   const sheetBooking = booking
