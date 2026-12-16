@@ -351,8 +351,8 @@ ${b.business}`;
 // fills the lines in and sends it back; office pastes the reply into New
 // booking ("Paste the customer's WhatsApp message"), which picks the labelled
 // lines back out (see parseLabelled / heardFromFromText below).
-function bookingFormMessage(business, date) {
-  return `Hi, thanks for getting in touch with ${business}.
+function bookingFormMessage(business, date, first) {
+  return `Hi${first ? ` ${first}` : ""}, thanks for getting in touch with ${business}.
 
 We can book you in on ${fmtDate(date)}. To confirm, please copy this message, fill in your details and send it back to us:
 
@@ -395,6 +395,7 @@ function heardFromFromText(text) {
 
 function SendBookingFormModal({ date, jobTypes, brands, onHold, onClose }) {
   const [phone, setPhone] = useState("");
+  const [first, setFirst] = useState("");
   const [business, setBusiness] = useState(BUSINESSES[0]);
   const [day, setDay] = useState(date);
   // Sending the form also holds the day as a provisional booking (white on the
@@ -409,7 +410,7 @@ function SendBookingFormModal({ date, jobTypes, brands, onHold, onClose }) {
       const jt = jobTypes.find((j) => j.id === jobTypeId);
       const price = Number(jt?.standardPrice) || 0;
       onHold({
-        business, reg: reg.trim(), vehicleModel: "", customerName: reg.trim() || `Awaiting form reply (${phone.trim()})`, phone: phone.trim(), email: "",
+        business, reg: reg.trim(), vehicleModel: "", customerName: first.trim() || reg.trim() || `Awaiting form reply (${phone.trim()})`, phone: phone.trim(), email: "",
         symptoms: `Booking form sent by WhatsApp for ${fmtDate(day)} — awaiting the customer's reply.`,
         jobTypeId, date: day, days: defaultDaysForJobType(jt, brands) || MIN_BOOKING_DAYS,
         jobValue: price, labourCost: 0, transportCost: 0,
@@ -418,7 +419,7 @@ function SendBookingFormModal({ date, jobTypes, brands, onHold, onClose }) {
         provisional: true,
       });
     }
-    window.open(whatsappLink(phone, bookingFormMessage(business, day)), "_blank");
+    window.open(whatsappLink(phone, bookingFormMessage(business, day, first.trim())), "_blank");
     onClose();
   };
   return (
@@ -426,7 +427,8 @@ function SendBookingFormModal({ date, jobTypes, brands, onHold, onClose }) {
       <div className="wb-modal" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
         <div style={{ padding: 16, borderBottom: "1px solid var(--line)", fontWeight: 700 }}>Send booking form by WhatsApp</div>
         <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
-          <div><label className="wb-label">Customer&apos;s mobile number</label><input className="wb-input" type="tel" autoFocus placeholder="07…" value={phone} onChange={(e) => setPhone(e.target.value)} /></div>
+          <div><label className="wb-label">Customer&apos;s first name</label><input className="wb-input" autoFocus placeholder="optional — used in the greeting" value={first} onChange={(e) => setFirst(e.target.value)} /></div>
+          <div><label className="wb-label">Customer&apos;s mobile number</label><input className="wb-input" type="tel" placeholder="07…" value={phone} onChange={(e) => setPhone(e.target.value)} /></div>
           <div><label className="wb-label">Day</label><input type="date" className="wb-input" value={day} onChange={(e) => setDay(e.target.value)} /></div>
           <div><label className="wb-label">Business</label><select className="wb-select" value={business} onChange={(e) => setBusiness(e.target.value)}>{BUSINESSES.map((b) => <option key={b} value={b}>{b}</option>)}</select></div>
           <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
