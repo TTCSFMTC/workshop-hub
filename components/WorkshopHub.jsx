@@ -4037,9 +4037,9 @@ function CalendarTab({ monthCursor, setMonthCursor, bookings, selectedDay, setSe
                   </div>
                 )}
                 {!minimised && (
-                <div style={{ fontSize: 11, color: "var(--amber2)", marginTop: 2 }}>
+                <BookingJobLine booking={b} jobTypes={jobTypes} parts={parts}>
                   {jt?.name || "—"}{extraJts.length > 0 && ` + ${extraJts.map((e) => e.name).join(" + ")}`}
-                </div>
+                </BookingJobLine>
                 )}
                 {!minimised && newInOnly && jobTimeEstimate(jt) && (
                 <div style={{ fontSize: 12, fontWeight: 700, color: "var(--amber2)", marginTop: 2 }}>Est. time: {jobTimeEstimate(jt)}</div>
@@ -4588,6 +4588,22 @@ function PendingApprovalBanner({ jobApprovals, jobCards, bookings, jobTypes, upd
           );
         })}
       </div>
+    </div>
+  );
+}
+
+// The job name on a booking card. Under it sits the booking's total cost (parts,
+// labour, transport and extra costs, ex VAT) in black so it's invisible on the
+// dark card; click the job name to reveal it, click again to hide it.
+function BookingJobLine({ booking, jobTypes, parts, children }) {
+  const [shown, setShown] = useState(false);
+  const partsCost = booking.partsCostOverride != null ? booking.partsCostOverride : partsCostForBooking(booking, jobTypes, parts);
+  const extra = (booking.extraCosts || []).reduce((sum, c) => sum + (c.amount || 0), 0);
+  const total = partsCost + (booking.labourCost || 0) + (booking.transportCost || 0) + extra;
+  return (
+    <div onClick={() => setShown((v) => !v)} style={{ cursor: "pointer", marginTop: 2 }} title="Click to show or hide what this job costs">
+      <div style={{ fontSize: 11, color: "var(--amber2)" }}>{children}</div>
+      <div style={{ fontSize: 11, color: shown ? "var(--muted)" : "#000", userSelect: shown ? "text" : "none" }}>Cost £{total.toFixed(2)}</div>
     </div>
   );
 }
