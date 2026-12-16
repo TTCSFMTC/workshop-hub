@@ -4614,9 +4614,14 @@ function TwoDayReminderBanner({ bookings, updateBooking }) {
             <div style={{ fontSize: 13 }}>
               <strong>{b.customerName || "Unnamed"}</strong> <span style={{ color: "var(--muted)" }}>— in on {fmtDate(b.date)}</span>
             </div>
-            <button className="wb-btn-ghost" style={{ padding: "8px 12px", minHeight: 32 }} onClick={() => send(b)}>
-              <MessageCircle size={13} /> Send WhatsApp reminder
-            </button>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <button className="wb-btn-ghost" style={{ padding: "8px 12px", minHeight: 32 }} onClick={() => send(b)}>
+                <MessageCircle size={13} /> Send WhatsApp reminder
+              </button>
+              <button className="wb-btn-ghost" style={{ padding: "8px 12px", minHeight: 32 }} title="They've already confirmed with us — no reminder needed" onClick={() => updateBooking(b.id, { reminderSent: true })}>
+                <Check size={13} /> Already confirmed
+              </button>
+            </div>
           </div>
         ))}
       </div>
