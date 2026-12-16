@@ -4597,7 +4597,8 @@ function PendingApprovalBanner({ jobApprovals, jobCards, bookings, jobTypes, upd
 // dark card; click the job name to reveal it, click again to hide it.
 function BookingJobLine({ booking, jobTypes, parts, children }) {
   const [shown, setShown] = useState(false);
-  const partsCost = booking.partsCostOverride != null ? booking.partsCostOverride : partsCostForBooking(booking, jobTypes, parts);
+  // Includes the labour / house-charge lines (internal) — this figure is for quoting only and never reaches Profitability.
+  const partsCost = (booking.partsCostOverride != null ? booking.partsCostOverride : partsCostForBooking(booking, jobTypes, parts)) + internalCostForBooking(booking, jobTypes, parts);
   const extra = (booking.extraCosts || []).reduce((sum, c) => sum + (c.amount || 0), 0);
   const total = partsCost + (booking.labourCost || 0) + (booking.transportCost || 0) + extra;
   return (
@@ -4901,8 +4902,21 @@ function unitCostForBomLine(booking, partId, part) {
 // never touch stock levels.
 const customPartsCost = (booking) => (booking.customParts || []).reduce((sum, c) => sum + (c.cost || 0), 0);
 const customPartsRetail = (booking) => (booking.customParts || []).reduce((sum, c) => sum + (c.retail || 0), 0);
-function partsCostForBooking(booking, jobTypes, parts) {
-  return fullBookingBom(booking, jobTypes).reduce((sum, l) => { const p = parts.find((x) => x.id === l.partId); return sum + unitCostForBomLine(booking, l.partId, p) * l.qty; }, 0) + customPartsCost(booking);
+// Labour Hours / Labour Hours (Rebuild) / House Charge sit on a job's recipe so
+// the booking card can show a quick "what does this job cost" figure for quoting,
+// but they must NOT flow into the Profitability page — so they are left out of
+// partsCostForBooking and added back only where the card asks for them.
+const isInternalCostPartName = (name) => /^(labour hours\b|house charge$)/i.test(String(name || "").trim());
+function partsCostForBooking(booking, jobTypes, parts, includeInternal = false) {
+  return fullBookingBom(booking, jobTypes).reduce((sum, l) => {
+    const p = parts.find((x) => x.id === l.partId);
+    if (!includeInternal && isInternalCostPartName(p?.name)) return sum;
+    return sum + unitCostForBomLine(booking, l.partId, p) * l.qty;
+  }, 0) + customPartsCost(booking);
+}
+// Cost of just the labour / house-charge lines on a booking's recipe.
+function internalCostForBooking(booking, jobTypes, parts) {
+  return partsCostForBooking(booking, jobTypes, parts, true) - partsCostForBooking(booking, jobTypes, parts, false);
 }
 // Shared by the per-booking cost block and the Profitability tab's rollup.
 function computeProfit({ jobValue, labourCost, transportCost, partsCost, extraCostsTotal, vatRegistered }) {
@@ -6705,7 +6719,7 @@ function ProfitabilityTab({ bookings, jobTypes, parts, settings, updateBooking, 
                                 </tr>
                               </thead>
                               <tbody>
-                                {fullBookingBom(r.booking, jobTypes).map((l) => {
+                                {fullBookingBom(r.booking, jobTypes).filter((l) => !isInternalCostPartName(partsIndexForProfitability[l.partId]?.name)).map((l) => {
                                   const p = partsIndexForProfitability[l.partId];
                                   const override = (r.booking.bomCostOverrides || []).find((o) => o.partId === l.partId);
                                   const unitCost = unitCostForBomLine(r.booking, l.partId, p);
