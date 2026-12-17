@@ -440,7 +440,7 @@ function SendBookingFormModal({ date, jobTypes, brands, onHold, onClose }) {
                 <label className="wb-label">Job type</label>
                 <select className="wb-select" value={jobTypeId} onChange={(e) => setJobTypeId(e.target.value)}>
                   <option value="">Select…</option>
-                  {jobTypes.map((jt) => <option key={jt.id} value={jt.id}>{jt.name}</option>)}
+                  {pickableJobTypes(jobTypes).map((jt) => <option key={jt.id} value={jt.id}>{jt.name}</option>)}
                 </select>
               </div>
               <div><label className="wb-label">Registration (if you have it)</label><input className="wb-input" value={reg} onChange={(e) => setReg(e.target.value.toUpperCase())} placeholder="optional" /></div>
@@ -1490,6 +1490,22 @@ export default function WorkshopHub() {
     await insertJobType(jobType);
   });
 
+  // One-off "Other — type the job…" jobs: created/renamed/removed straight from the booking form.
+  const customJobTypes = {
+    create: async (name) => {
+      const jobType = { id: `jt_custom_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name, bom: [], brandId: null, invoiceDescription: name, publicBookable: false };
+      setJobTypes((prev) => [...prev, jobType]);
+      await insertJobType(jobType);
+      return jobType.id;
+    },
+    rename: async (id, name) => {
+      setJobTypes((prev) => prev.map((j) => (j.id === id ? { ...j, name, invoiceDescription: name } : j)));
+      await renameJobType(id, name);
+      await updateJobTypeInvoiceDescription(id, name);
+    },
+    remove: (id) => { setJobTypes((prev) => prev.filter((j) => j.id !== id)); deleteJobType(id).catch((e) => console.error(e)); },
+  };
+
   const renameJobTypeFn = (jtId, name) => withSaveState(async () => {
     setJobTypes((prev) => prev.map((j) => (j.id === jtId ? { ...j, name } : j)));
     await renameJobType(jtId, name);
@@ -1977,6 +1993,7 @@ export default function WorkshopHub() {
           updateJobTypeLabourHours={updateJobTypeLabourHoursFn}
           updateJobTypePublicBookable={updateJobTypePublicBookableFn}
           updateJobTypeInvoiceDescription={updateJobTypeInvoiceDescriptionFn}
+          customJobTypes={customJobTypes}
           holidays={holidays} addHoliday={addHolidayFn} removeHoliday={removeHolidayFn} setHolidayPaid={setHolidayPaidFn}
           sickness={sickness} addSickness={addSicknessFn} removeSickness={removeSicknessFn}
           lateness={lateness} addLateness={addLatenessFn} removeLateness={removeLatenessFn}
@@ -2026,7 +2043,7 @@ function OfficeMode({
   auditLog, addAuditLog,
   partsNotInTomorrow, showForecastAlert, dismissForecastAlert, autoPartsIn, ingeniumStockRows, shortfallByPart,
   jobCards, jobApprovals, updateJobApproval, removeJobApproval,
-  brands, addBrand, removeBrand, renameBrand, updateJobTypeBrand, removeJobType, updateJobTypeStandardPrice, updateJobTypeLabourHours, updateJobTypePublicBookable, updateJobTypeInvoiceDescription,
+  brands, addBrand, removeBrand, renameBrand, updateJobTypeBrand, removeJobType, updateJobTypeStandardPrice, updateJobTypeLabourHours, updateJobTypePublicBookable, updateJobTypeInvoiceDescription, customJobTypes,
   holidays, addHoliday, removeHoliday, setHolidayPaid, sickness, addSickness, removeSickness, lateness, addLateness, removeLateness, staffStartDates, setStaffStartDate,
   bonusRates, addBonusRate, updateBonusRate, updateBonusRateJobTypes, removeBonusRate, addBonusAdjustment, removeBonusAdjustment,
   staffWages, upsertStaffWage, removeStaffWage,
@@ -2473,7 +2490,7 @@ function OfficeMode({
       )}
       {(showNewBooking || editingBooking || acceptingRequest) && (
         <NewBookingModal
-          jobTypes={jobTypes} parts={parts} settings={settings} brands={brands} defaultDate={selectedDay} booking={editingBooking} stockRows={stockRows} onSetLabourHours={updateJobTypeLabourHours}
+          jobTypes={jobTypes} parts={parts} settings={settings} brands={brands} defaultDate={selectedDay} booking={editingBooking} stockRows={stockRows} onSetLabourHours={updateJobTypeLabourHours} customJobTypes={customJobTypes}
           initialValues={acceptingRequest ? {
             customerName: acceptingRequest.name, phone: acceptingRequest.phone, email: acceptingRequest.email, reg: acceptingRequest.reg,
             business: acceptingRequest.business, date: acceptingRequest.date, pickupAddress: acceptingRequest.address,
@@ -6221,7 +6238,7 @@ function StaffWagesSection({ months, bonusRates, addBonusRate, updateBonusRate, 
                 onChange={(e) => { if (e.target.value) updateBonusRateJobTypes(br.id, [...(br.jobTypeIds || []), e.target.value]); }}
               >
                 <option value="">+ Add job type…</option>
-                {jobTypes.filter((jt) => !(br.jobTypeIds || []).includes(jt.id)).map((jt) => <option key={jt.id} value={jt.id}>{jt.name}</option>)}
+                {pickableJobTypes(jobTypes).filter((jt) => !(br.jobTypeIds || []).includes(jt.id)).map((jt) => <option key={jt.id} value={jt.id}>{jt.name}</option>)}
               </select>
             </div>
           ))}
@@ -8393,7 +8410,7 @@ function JobTypesTab({ jobTypes, parts, bookings, addPart, addJobType, renameJob
         <button className="wb-btn-ghost" onClick={addPartClick}><Plus size={13} /> New part</button>
         <button className="wb-btn" onClick={addJobTypeClick}><Plus size={13} /> New job type</button>
       </div>
-      {jobTypes.map((jt) => {
+      {pickableJobTypes(jobTypes).map((jt) => {
         const open = expanded.has(jt.id);
         return (
         <div key={jt.id} className="wb-panel">
@@ -9443,7 +9460,7 @@ function RebookModal({ bookings, jobTypes, brands, parts, stockRows, defaultDate
                 <label className="wb-label">What for</label>
                 <select className="wb-select" value={jobTypeId} onChange={(e) => pickJobType(e.target.value)}>
                   <option value="">Select…</option>
-                  {jobTypes.map((jt) => <option key={jt.id} value={jt.id}>{jt.name}</option>)}
+                  {pickableJobTypes(jobTypes).map((jt) => <option key={jt.id} value={jt.id}>{jt.name}</option>)}
                 </select>
               </div>
               <div>
@@ -9514,7 +9531,7 @@ function ProvisionalBookingModal({ jobTypes, brands, defaultDate, onClose, onSav
             <label className="wb-label">Job type</label>
             <select className="wb-select" value={jobTypeId} onChange={(e) => pickJobType(e.target.value)}>
               <option value="">Select…</option>
-              {jobTypes.map((jt) => <option key={jt.id} value={jt.id}>{jt.name}</option>)}
+              {pickableJobTypes(jobTypes).map((jt) => <option key={jt.id} value={jt.id}>{jt.name}</option>)}
             </select>
           </div>
           <div>
@@ -9545,11 +9562,18 @@ function ProvisionalBookingModal({ jobTypes, brands, defaultDate, onClose, onSav
   );
 }
 
+// One-off jobs typed straight onto a booking ("Other — type the job…") are stored as
+// ordinary job types with a jt_custom_ id and no recipe, so they show up everywhere a
+// job name does (cards, job card, invoice) — but are kept out of every job-type picker
+// and the Job Types tab so they don't clutter the list.
+const isCustomJobTypeId = (id) => String(id || "").startsWith("jt_custom_");
+const pickableJobTypes = (jts, keepId) => (jts || []).filter((j) => !isCustomJobTypeId(j.id) || j.id === keepId);
+
 // initialValues prefills a brand-new booking (e.g. from an accepted public
 // booking request) without treating it as an edit of an existing one — kept
 // separate from `booking` so onSave/the "Save changes" vs "Save booking"
 // label still key off whether this is a genuine edit.
-function NewBookingModal({ jobTypes, parts, settings, brands, defaultDate, booking, initialValues, onClose, onSave, stockRows, onSetLabourHours }) {
+function NewBookingModal({ jobTypes, parts, settings, brands, defaultDate, booking, initialValues, onClose: onCloseProp, onSave, stockRows, onSetLabourHours, customJobTypes }) {
   const [labourPromptFor, setLabourPromptFor] = useState(null);
   const partsIndex = useMemo(() => Object.fromEntries(parts.map((p) => [p.id, p.name])), [parts]);
   const [pasteText, setPasteText] = useState("");
@@ -9565,7 +9589,23 @@ function NewBookingModal({ jobTypes, parts, settings, brands, defaultDate, booki
   const [symptoms, setSymptoms] = useState(booking?.symptoms || initialValues?.symptoms || "");
   const [heardFrom, setHeardFrom] = useState(booking?.heardFrom || initialValues?.heardFrom || "");
   const [business, setBusiness] = useState(booking?.business || initialValues?.business || BUSINESSES[0]);
-  const [jobTypeId, setJobTypeId] = useState(booking?.jobTypeId || initialValues?.jobTypeId || jobTypes[0]?.id || "");
+  const [jobTypeId, setJobTypeId] = useState(booking?.jobTypeId || initialValues?.jobTypeId || pickableJobTypes(jobTypes)[0]?.id || "");
+  // "Other — type the job…": customMode is the box waiting for the name; sessionCustomId is a one-off job
+  // created in this open form (removed again if the form is cancelled or another job is picked).
+  const [customMode, setCustomMode] = useState(false);
+  const [customJobName, setCustomJobName] = useState(() => (isCustomJobTypeId(booking?.jobTypeId) ? jobTypes.find((j) => j.id === booking.jobTypeId)?.name || "" : ""));
+  const [sessionCustomId, setSessionCustomId] = useState(null);
+  const [customBusy, setCustomBusy] = useState(false);
+  const commitCustomJob = async () => {
+    const name = customJobName.trim();
+    if (!name || !customJobTypes || customBusy) return;
+    setCustomBusy(true);
+    try {
+      if (isCustomJobTypeId(jobTypeId)) await customJobTypes.rename(jobTypeId, name);
+      else { const id = await customJobTypes.create(name); setJobTypeId(id); setSessionCustomId(id); setCustomMode(false); setExtraJobTypeIds((prev) => prev.filter((x) => x !== id)); }
+    } finally { setCustomBusy(false); }
+  };
+  const onClose = () => { if (sessionCustomId && customJobTypes) customJobTypes.remove(sessionCustomId); onCloseProp(); };
   const [extraJobTypeIds, setExtraJobTypeIds] = useState(booking?.extraJobTypeIds || []);
   const [extraParts, setExtraParts] = useState(booking?.extraParts || []);
   // One-off "Other" parts typed straight in (not in the Stock catalogue) — see the Other option in the extra jobs dropdown.
@@ -9678,7 +9718,7 @@ function NewBookingModal({ jobTypes, parts, settings, brands, defaultDate, booki
       ? [nonRunner ? "NON-RUNNER" : null, labelledVehicle ? `Vehicle: ${labelledVehicle}` : null, labelledSymptoms || null].filter(Boolean).join("\n")
       : pasteText.trim());
   };
-  const canSave = customerName.trim() && date && jobTypeId;
+  const canSave = customerName.trim() && date && jobTypeId && !customMode;
 
   // Looks the reg up via /api/office/belt-or-chain (DVSA MOT History API +
   // our curated engine list) — see belt-or-chain/README.md for the standalone
@@ -9795,10 +9835,25 @@ function NewBookingModal({ jobTypes, parts, settings, brands, defaultDate, booki
             </select>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
-            <div><label className="wb-label">Job type</label><select className="wb-select" value={jobTypeId} onChange={(e) => { setJobTypeId(e.target.value); setExtraJobTypeIds((prev) => prev.filter((x) => x !== e.target.value)); const picked = jobTypes.find((j) => j.id === e.target.value); if (needsLabourTime(picked)) setLabourPromptFor(picked); }}>{jobTypes.map((jt) => <option key={jt.id} value={jt.id}>{jt.name}</option>)}</select></div>
+            <div><label className="wb-label">Job type</label><select className="wb-select" value={customMode && !isCustomJobTypeId(jobTypeId) ? "__custom__" : jobTypeId} onChange={(e) => {
+              if (e.target.value === "__custom__") { if (!isCustomJobTypeId(jobTypeId)) { setCustomMode(true); setCustomJobName(""); } return; }
+              setCustomMode(false);
+              if (sessionCustomId && sessionCustomId === jobTypeId && customJobTypes) { customJobTypes.remove(sessionCustomId); setSessionCustomId(null); setCustomJobName(""); }
+              setJobTypeId(e.target.value); setExtraJobTypeIds((prev) => prev.filter((x) => x !== e.target.value)); const picked = jobTypes.find((j) => j.id === e.target.value); if (needsLabourTime(picked)) setLabourPromptFor(picked);
+            }}>{pickableJobTypes(jobTypes, jobTypeId).map((jt) => <option key={jt.id} value={jt.id}>{jt.name}</option>)}{customJobTypes && <option value="__custom__">✎ Other — type the job…</option>}</select></div>
             <div><label className="wb-label">Booking date</label><input type="date" className="wb-input" value={date} onChange={(e) => setDate(e.target.value)} /></div>
             <div><label className="wb-label">Working days in for (Mon–Fri)</label><input type="number" min={MIN_BOOKING_DAYS} className="wb-input" value={days} onChange={(e) => { setDaysTouched(true); setDays(Math.max(MIN_BOOKING_DAYS, parseInt(e.target.value) || MIN_BOOKING_DAYS)); }} /></div>
           </div>
+          {(customMode || isCustomJobTypeId(jobTypeId)) && (
+            <div style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
+              <div style={{ flex: 1 }}>
+                <label className="wb-label">What's the job?</label>
+                <input className="wb-input" autoFocus={customMode} value={customJobName} placeholder="e.g. Clutch replacement, brake pads and discs, service…"
+                  onChange={(e) => setCustomJobName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); commitCustomJob(); } }} />
+              </div>
+              <button className="wb-btn" disabled={!customJobName.trim() || customBusy} onClick={commitCustomJob}>{isCustomJobTypeId(jobTypeId) ? "Update" : "Set job"}</button>
+            </div>
+          )}
           <div>
             <label className="wb-label">Extra jobs (e.g. Turbo — a whole additional job type on top of the main one)</label>
             {extraJobTypeIds.length > 0 && (
@@ -9829,7 +9884,7 @@ function NewBookingModal({ jobTypes, parts, settings, brands, defaultDate, booki
             >
               <option value="">+ add an extra job…</option>
               <option value="__other__">Other — type in a one-off part…</option>
-              {jobTypes.filter((jt) => jt.id !== jobTypeId && !extraJobTypeIds.includes(jt.id)).map((jt) => <option key={jt.id} value={jt.id}>{jt.name}</option>)}
+              {jobTypes.filter((jt) => !isCustomJobTypeId(jt.id) && jt.id !== jobTypeId && !extraJobTypeIds.includes(jt.id)).map((jt) => <option key={jt.id} value={jt.id}>{jt.name}</option>)}
             </select>
             {customParts.length > 0 && (
               <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 8 }}>
