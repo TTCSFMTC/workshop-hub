@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { BUSINESSES, HEARD_FROM_OPTIONS } from "@/lib/constants";
 import { sendBookingRequestNotification, sendTransportRequestEmail } from "@/lib/resend";
 import { techsOffOn, capForTechsOff, realBookingCountForDate, PUBLIC_DAILY_CAP as DAILY_CAP } from "@/lib/bookingCapacity";
+import { isClosedDay, CLOSED_MESSAGE } from "@/lib/holidayClosure";
 import { checkIngenium, ingeniumCountsByDate, ingeniumSlotsFor } from "@/lib/ingenium";
 
 const MIN_NOTICE_DAYS = 7;
@@ -86,6 +87,9 @@ export async function POST(request) {
     if (!isValidFutureDate(date) || !isValidFutureDate(secondDate)) {
       return NextResponse.json({ error: "Please give two valid dates, today or later." }, { status: 400 });
     }
+    if (isClosedDay(date) || isClosedDay(secondDate)) {
+      return NextResponse.json({ error: CLOSED_MESSAGE }, { status: 400 });
+    }
     try {
       const { error: insertError } = await supabaseAdmin.from("booking_requests").insert({
         name, address, phone, email, reg, business, date, second_date: secondDate,
@@ -119,9 +123,12 @@ export async function POST(request) {
   if (date < todayISO()) {
     return NextResponse.json({ error: "Can't book a date in the past." }, { status: 400 });
   }
+  if (isClosedDay(date)) {
+    return NextResponse.json({ error: CLOSED_MESSAGE }, { status: 400 });
+  }
 
   // Reserve day (optional for the API, asked for on the form): a fallback if the first choice is taken.
-  const reserveDate = body.secondDate && DATE_RE.test(body.secondDate) && body.secondDate >= todayISO() && body.secondDate !== date ? body.secondDate : null;
+  const reserveDate = body.secondDate && DATE_RE.test(body.secondDate) && body.secondDate >= todayISO() && body.secondDate !== date && !isClosedDay(body.secondDate) ? body.secondDate : null;
 
   try {
     const flags = [];

@@ -1,5 +1,6 @@
 "use client";
 
+import { isClosedDay, CLOSED_MESSAGE } from "@/lib/holidayClosure";
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { ChevronLeft, ChevronRight, Check, Wrench, AlertTriangle, HelpCircle, CalendarClock } from "lucide-react";
 import { fetchJobTypes } from "@/lib/data";
@@ -85,6 +86,10 @@ const ContactFields = ({ form, setForm }) => (
 
 // Reserve day, asked for on the standard and "other" routes so office has a
 // fallback if the first choice is taken (Chris, 18 Dec 2026).
+const ClosedWarning = ({ iso }) => isClosedDay(iso) ? (
+  <div style={{ fontSize: 12, color: "var(--red)", marginTop: 6 }}>{CLOSED_MESSAGE} Please pick another day.</div>
+) : null;
+
 const ReserveDate = ({ selectedDay, reserveDate, setReserveDate }) => (
   <div>
     <label className="pb-label"><CalendarClock size={11} style={{ display: "inline", marginRight: 3 }} />Reserve day (in case your first choice is taken)</label>
@@ -92,6 +97,7 @@ const ReserveDate = ({ selectedDay, reserveDate, setReserveDate }) => (
     {reserveDate && reserveDate === selectedDay && (
       <div style={{ fontSize: 12, color: "var(--red)", marginTop: 6 }}>Please pick a different day from your first choice.</div>
     )}
+    <ClosedWarning iso={reserveDate} />
   </div>
 );
 
@@ -185,10 +191,10 @@ const Calendar = ({ year, month, monthCursor, setMonthCursor, cells, availabilit
       <div style={{ fontWeight: 700 }}>{monthCursor.toLocaleDateString("en-GB", { month: "long", year: "numeric" })}</div>
       <button className="pb-btn" style={{ width: "auto", padding: "8px 12px" }} onClick={() => setMonthCursor(new Date(year, month + 1, 1))}><ChevronRight size={16} /></button>
     </div>
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(7,1fr)", gap: 2, marginBottom: 4 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(7,minmax(0,1fr))", gap: 2, marginBottom: 4 }}>
       {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => <div key={d} style={{ fontSize: 10, color: "var(--muted)", textAlign: "center" }}>{d}</div>)}
     </div>
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(7,1fr)", gap: 4 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(7,minmax(0,1fr))", gap: 4 }}>
       {cells.map((d, i) => {
         if (!d) return <div key={i} style={{ visibility: "hidden" }} />;
         const iso = `${year}-${String(month + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
@@ -197,13 +203,14 @@ const Calendar = ({ year, month, monthCursor, setMonthCursor, cells, availabilit
         const ingenium = mode === "ingenium";
         const isFull = ingenium && count >= dayCap;
         const isPast = iso < todayISO();
-        const isTooSoon = !ingenium && !isPast && iso < minBookableISO;
+        const isClosed = !isPast && isClosedDay(iso);
+        const isTooSoon = !ingenium && !isPast && !isClosed && iso < minBookableISO;
         const statusClass = isFull ? "full" : !ingenium && count > 0 ? "amber" : "green";
-        const statusLabel = isPast ? "" : isTooSoon ? "Needs 7 days notice" : isFull ? "Not available" : ingenium ? (dayCap > 1 ? `${dayCap - count} available` : "Available") : count > 0 ? "Partially booked" : "Availability";
+        const statusLabel = isPast ? "" : isClosed ? "Closed" : isTooSoon ? "Needs 7 days notice" : isFull ? "Not available" : ingenium ? (dayCap > 1 ? `${dayCap - count} available` : "Available") : count > 0 ? "Partially booked" : "Availability";
         return (
-          <div key={i} className={`pb-day ${isFull ? "full" : ""} ${isPast ? "past" : ""} ${isTooSoon ? "soon" : ""} ${iso === selectedDay ? "selected" : ""}`} onClick={() => openDay(iso, count)}>
+          <div key={i} className={`pb-day ${isFull ? "full" : ""} ${isPast ? "past" : ""} ${isClosed ? "closed" : ""} ${isTooSoon ? "soon" : ""} ${iso === selectedDay ? "selected" : ""}`} onClick={() => openDay(iso, count)}>
             <div className="pb-daynum">{d}</div>
-            <div className={`pb-slots ${isPast ? "" : isTooSoon ? "soon" : statusClass}`}>{statusLabel}</div>
+            <div className={`pb-slots ${isPast ? "" : isClosed ? "closed" : isTooSoon ? "soon" : statusClass}`}>{statusLabel === "Availability" ? <><span className="pb-long">Availability</span><span className="pb-short">Avail.</span></> : statusLabel}</div>
           </div>
         );
       })}
@@ -316,6 +323,7 @@ export default function PublicBooking() {
     // The one exception is an Ingenium day with no slot left, where the "my date
     // isn't available" tick box below the calendar is the way to ask for another.
     if (iso < todayISO()) return;
+    if (isClosedDay(iso)) return;
     if (isIng && count >= calCapFor(iso)) return;
     setSelectedDay(iso);
     setDateOff(false); setRequestedDate("");
@@ -336,8 +344,9 @@ export default function PublicBooking() {
   const canSubmit = (() => {
     if (!form.name.trim() || !form.phone.trim() || !form.reg.trim() || !form.email.trim() || !form.symptoms.trim() || !form.heardFrom) return false;
     if (!termsAccepted) return false;
-    if (path === "emergency") return !!emergencyDate1 && !!emergencyDate2;
-    const reserveOk = !!reserveDate && reserveDate !== selectedDay;
+    if (path === "emergency") return !!emergencyDate1 && !!emergencyDate2 && !isClosedDay(emergencyDate1) && !isClosedDay(emergencyDate2);
+    if (isClosedDay(selectedDay)) return false;
+    const reserveOk = !!reserveDate && reserveDate !== selectedDay && !isClosedDay(reserveDate);
     if (path === "other") return !!selectedDay && reserveOk && form.otherDetails.trim().length > 0;
     if (path === "standard") return !!selectedDay && reserveOk && form.requirements.length > 0;
     return false;
@@ -385,10 +394,14 @@ export default function PublicBooking() {
         .pb-day { min-height:56px; border:1px solid var(--line); border-radius:6px; padding:6px; cursor:pointer; display:flex; flex-direction:column; gap:4px; }
         .pb-day.full { opacity: 0.4; cursor: not-allowed; }
         .pb-day.past { opacity: 0.25; cursor: not-allowed; }
+        .pb-day.closed { opacity: 0.55; cursor: not-allowed; background: rgba(192,57,43,0.12); }
+        .pb-slots.closed { color: var(--red); }
         .pb-day.soon { border-style: dashed; }
         .pb-day.selected { border-color: var(--amber); box-shadow: inset 0 0 0 1px var(--amber); }
         .pb-daynum { font-size:12px; font-weight:600; color: var(--muted); }
-        .pb-slots { font-size:10px; }
+        .pb-slots { font-size:10px; overflow-wrap:anywhere; hyphens:auto; }
+        .pb-short { display:none; }
+        @media (max-width: 480px) { .pb-day { padding:4px 3px; } .pb-slots { font-size:9px; letter-spacing:-0.2px; } .pb-long { display:none; } .pb-short { display:inline; } }
         .pb-slots.green { color: var(--green); }
         .pb-slots.amber { color: var(--amber2); }
         .pb-slots.full { color: var(--red); }
@@ -486,6 +499,7 @@ export default function PublicBooking() {
                   <div>
                     <label className="pb-label"><CalendarClock size={11} style={{ display: "inline", marginRight: 3 }} />What date would you like to book in?</label>
                     <input type="date" className="pb-input" min={todayISO()} value={requestedDate} onChange={(e) => { setRequestedDate(e.target.value); setSelectedDay(e.target.value || null); setResult(null); }} />
+                    <ClosedWarning iso={requestedDate} />
                     <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 8 }}>We'll check it and confirm with you — it isn't booked until our office approves it.</div>
                   </div>
                 )}
@@ -546,7 +560,7 @@ export default function PublicBooking() {
                   <div>
                     <label className="pb-label">What do you need?</label>
                     <textarea
-                      className="pb-textarea" rows={3} placeholder="e.g. a one-day appointment for a wet belt on a Ford EcoBoost"
+                      className="pb-textarea" rows={3} placeholder="e.g. a wet belt replacement on a Ford EcoBoost"
                       value={form.otherDetails} onChange={(e) => setForm((f) => ({ ...f, otherDetails: e.target.value }))}
                     />
                   </div>
@@ -572,10 +586,12 @@ export default function PublicBooking() {
                 <div>
                   <label className="pb-label"><CalendarClock size={11} style={{ display: "inline", marginRight: 3 }} />First choice</label>
                   <input type="date" className="pb-input" min={todayISO()} value={emergencyDate1} onChange={(e) => setEmergencyDate1(e.target.value)} />
+                  <ClosedWarning iso={emergencyDate1} />
                 </div>
                 <div>
                   <label className="pb-label"><CalendarClock size={11} style={{ display: "inline", marginRight: 3 }} />Second choice</label>
                   <input type="date" className="pb-input" min={todayISO()} value={emergencyDate2} onChange={(e) => setEmergencyDate2(e.target.value)} />
+                  <ClosedWarning iso={emergencyDate2} />
                 </div>
               </div>
               <ResultAndSubmit result={result} canSubmit={canSubmit} submitting={submitting} submit={submit} termsViewed={termsViewed} setTermsViewed={setTermsViewed} termsAccepted={termsAccepted} setTermsAccepted={setTermsAccepted} />
