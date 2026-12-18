@@ -497,7 +497,9 @@ Any questions, just reply here.`;
 }
 
 function workshopCompletedMessage(b) {
-  return `Great news ${firstName(b.customerName)}, your vehicle has been completed! It's ready for collection whenever's convenient for you — please contact the office to arrange a time, or if you have any questions.
+  return `Great news ${firstName(b.customerName)}, your vehicle has been completed! It's ready for collection — please contact the office to arrange a time, or if you have any questions.
+
+As we do have limited space at the workshop, we'd be very grateful if you could arrange for your vehicle to be collected as soon as possible. If weekdays are difficult with work or family commitments, you're very welcome to collect on a Saturday or Sunday, or after hours — we just ask that this is arranged with us in advance and paid for beforehand.
 
 One request: with banks' ever-increasing fraud prevention, new payees set up on the day are currently taking an average of 30-40 minutes for the funds to go through. Could you please set us up as a payee before you collect? You don't need to pay us now, just set it up, so that when you arrive the payment goes straight through and saves you time at the workshop. Our bank details are:
 
