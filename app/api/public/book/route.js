@@ -3,7 +3,7 @@ import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { BUSINESSES, HEARD_FROM_OPTIONS } from "@/lib/constants";
 import { sendBookingRequestNotification, sendTransportRequestEmail } from "@/lib/resend";
 import { techsOffOn, capForTechsOff, realBookingCountForDate, PUBLIC_DAILY_CAP as DAILY_CAP } from "@/lib/bookingCapacity";
-import { isClosedDay, CLOSED_MESSAGE } from "@/lib/holidayClosure";
+import { isClosedDay, CLOSED_MESSAGE, isEmergencyOnlyDay, EMERGENCY_ONLY_MESSAGE } from "@/lib/holidayClosure";
 import { checkIngenium, ingeniumCountsByDate, ingeniumSlotsFor } from "@/lib/ingenium";
 
 const MIN_NOTICE_DAYS = 7;
@@ -126,9 +126,12 @@ export async function POST(request) {
   if (isClosedDay(date)) {
     return NextResponse.json({ error: CLOSED_MESSAGE }, { status: 400 });
   }
+  if (isEmergencyOnlyDay(date)) {
+    return NextResponse.json({ error: `${EMERGENCY_ONLY_MESSAGE} Please choose Emergency appointment or another day.` }, { status: 400 });
+  }
 
   // Reserve day (optional for the API, asked for on the form): a fallback if the first choice is taken.
-  const reserveDate = body.secondDate && DATE_RE.test(body.secondDate) && body.secondDate >= todayISO() && body.secondDate !== date && !isClosedDay(body.secondDate) ? body.secondDate : null;
+  const reserveDate = body.secondDate && DATE_RE.test(body.secondDate) && body.secondDate >= todayISO() && body.secondDate !== date && !isClosedDay(body.secondDate) && !isEmergencyOnlyDay(body.secondDate) ? body.secondDate : null;
 
   try {
     const flags = [];

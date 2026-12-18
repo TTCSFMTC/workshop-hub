@@ -1,6 +1,6 @@
 "use client";
 
-import { isClosedDay, CLOSED_MESSAGE } from "@/lib/holidayClosure";
+import { isClosedDay, CLOSED_MESSAGE, isEmergencyOnlyDay, EMERGENCY_ONLY_MESSAGE } from "@/lib/holidayClosure";
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { ChevronLeft, ChevronRight, Check, Wrench, AlertTriangle, HelpCircle, CalendarClock } from "lucide-react";
 import { fetchJobTypes } from "@/lib/data";
@@ -86,9 +86,22 @@ const ContactFields = ({ form, setForm }) => (
 
 // Reserve day, asked for on the standard and "other" routes so office has a
 // fallback if the first choice is taken (Chris, 18 Dec 2026).
-const ClosedWarning = ({ iso }) => isClosedDay(iso) ? (
+const ClosedWarning = ({ iso, emergency = false }) => isClosedDay(iso) ? (
   <div style={{ fontSize: 12, color: "var(--red)", marginTop: 6 }}>{CLOSED_MESSAGE} Please pick another day.</div>
+) : !emergency && isEmergencyOnlyDay(iso) ? (
+  <div style={{ fontSize: 12, color: "var(--red)", marginTop: 6 }}>{EMERGENCY_ONLY_MESSAGE} Please pick another day.</div>
 ) : null;
+
+// Shown when a customer taps an emergency-only day on the standard calendar.
+const EmergencyOnlyPanel = ({ onEmergency }) => (
+  <div className="pb-panel" style={{ borderColor: "var(--red)", background: "#2a1414", display: "flex", flexDirection: "column", gap: 10 }}>
+    <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, color: "var(--red)" }}>
+      <AlertTriangle size={16} /> {EMERGENCY_ONLY_MESSAGE}
+    </div>
+    <div style={{ fontSize: 13 }}>Please pick another day, or request an emergency appointment instead.</div>
+    <button className="pb-btn" onClick={onEmergency}>Request an emergency appointment</button>
+  </div>
+);
 
 const ReserveDate = ({ selectedDay, reserveDate, setReserveDate }) => (
   <div>
@@ -181,9 +194,12 @@ const ResultAndSubmit = ({ result, canSubmit, submitting, submit, termsViewed, s
 );
 
 // mode "standard": every future day can be requested and none ever shows Full —
-// a day with anything booked just reads "Partially booked", and office approves
+// a day with anything booked reads "Limited availability", and office approves
 // every request. mode "ingenium": JLR Ingenium slots (no minimum notice), where a
 // day with no slot left reads "Not available" and the customer can ask for another date.
+// Shorter wording for phones, where a day cell is only ~40px wide.
+const SHORT_LABELS = { "Availability": "Avail.", "Limited availability": "Limited", "Emergency only": "Emerg. only" };
+
 const Calendar = ({ year, month, monthCursor, setMonthCursor, cells, availability, capFor, minBookableISO, selectedDay, openDay, mode = "standard" }) => (
   <div className="pb-panel">
     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
@@ -204,13 +220,14 @@ const Calendar = ({ year, month, monthCursor, setMonthCursor, cells, availabilit
         const isFull = ingenium && count >= dayCap;
         const isPast = iso < todayISO();
         const isClosed = !isPast && isClosedDay(iso);
-        const isTooSoon = !ingenium && !isPast && !isClosed && iso < minBookableISO;
+        const isEmergOnly = !isPast && !isClosed && isEmergencyOnlyDay(iso);
+        const isTooSoon = !ingenium && !isPast && !isClosed && !isEmergOnly && iso < minBookableISO;
         const statusClass = isFull ? "full" : !ingenium && count > 0 ? "amber" : "green";
-        const statusLabel = isPast ? "" : isClosed ? "Closed" : isTooSoon ? "Needs 7 days notice" : isFull ? "Not available" : ingenium ? (dayCap > 1 ? `${dayCap - count} available` : "Available") : count > 0 ? "Partially booked" : "Availability";
+        const statusLabel = isPast ? "" : isClosed ? "Closed" : isEmergOnly ? "Emergency only" : isTooSoon ? "Needs 7 days notice" : isFull ? "Not available" : ingenium ? (dayCap > 1 ? `${dayCap - count} available` : "Available") : count > 0 ? "Limited availability" : "Availability";
         return (
-          <div key={i} className={`pb-day ${isFull ? "full" : ""} ${isPast ? "past" : ""} ${isClosed ? "closed" : ""} ${isTooSoon ? "soon" : ""} ${iso === selectedDay ? "selected" : ""}`} onClick={() => openDay(iso, count)}>
+          <div key={i} className={`pb-day ${isFull ? "full" : ""} ${isPast ? "past" : ""} ${isClosed ? "closed" : ""} ${isEmergOnly ? "emerg" : ""} ${isTooSoon ? "soon" : ""} ${iso === selectedDay ? "selected" : ""}`} onClick={() => openDay(iso, count)}>
             <div className="pb-daynum">{d}</div>
-            <div className={`pb-slots ${isPast ? "" : isClosed ? "closed" : isTooSoon ? "soon" : statusClass}`}>{statusLabel === "Availability" ? <><span className="pb-long">Availability</span><span className="pb-short">Avail.</span></> : statusLabel}</div>
+            <div className={`pb-slots ${isPast ? "" : isClosed ? "closed" : isEmergOnly ? "emerg" : isTooSoon ? "soon" : statusClass}`}>{SHORT_LABELS[statusLabel] ? <><span className="pb-long">{statusLabel}</span><span className="pb-short">{SHORT_LABELS[statusLabel]}</span></> : statusLabel}</div>
           </div>
         );
       })}
@@ -234,6 +251,7 @@ export default function PublicBooking() {
   const [emergencyDate1, setEmergencyDate1] = useState("");
   const [emergencyDate2, setEmergencyDate2] = useState("");
   const [reserveDate, setReserveDate] = useState("");
+  const [emergOnlyPick, setEmergOnlyPick] = useState(""); // an emergency-only day the customer tapped
   const [transportType, setTransportType] = useState("none"); // "none" | "collect" | "collect_deliver" — chain jobs only, see TransportChoice
   // Standard path only: the customer's registration is checked first so JLR
   // Ingenium cars get their own availability. null until checked.
@@ -324,6 +342,8 @@ export default function PublicBooking() {
     // isn't available" tick box below the calendar is the way to ask for another.
     if (iso < todayISO()) return;
     if (isClosedDay(iso)) return;
+    if (isEmergencyOnlyDay(iso)) { setEmergOnlyPick(iso); setSelectedDay(null); return; }
+    setEmergOnlyPick("");
     if (isIng && count >= calCapFor(iso)) return;
     setSelectedDay(iso);
     setDateOff(false); setRequestedDate("");
@@ -335,7 +355,7 @@ export default function PublicBooking() {
     setResult(null);
     setSelectedDay(null);
     setForm({ name: "", address: "", phone: "", email: "", reg: "", business: BUSINESSES[0], requirements: [], otherDetails: "", isNonRunner: false, symptoms: "", heardFrom: "" });
-    setEmergencyDate1(""); setEmergencyDate2(""); setReserveDate("");
+    setEmergencyDate1(""); setEmergencyDate2(""); setReserveDate(""); setEmergOnlyPick("");
     setVehicleCheck(null); setRegError(""); setDateOff(false); setRequestedDate("");
     setTransportType("none");
     setTermsViewed(false); setTermsAccepted(false);
@@ -345,8 +365,8 @@ export default function PublicBooking() {
     if (!form.name.trim() || !form.phone.trim() || !form.reg.trim() || !form.email.trim() || !form.symptoms.trim() || !form.heardFrom) return false;
     if (!termsAccepted) return false;
     if (path === "emergency") return !!emergencyDate1 && !!emergencyDate2 && !isClosedDay(emergencyDate1) && !isClosedDay(emergencyDate2);
-    if (isClosedDay(selectedDay)) return false;
-    const reserveOk = !!reserveDate && reserveDate !== selectedDay && !isClosedDay(reserveDate);
+    if (isClosedDay(selectedDay) || isEmergencyOnlyDay(selectedDay)) return false;
+    const reserveOk = !!reserveDate && reserveDate !== selectedDay && !isClosedDay(reserveDate) && !isEmergencyOnlyDay(reserveDate);
     if (path === "other") return !!selectedDay && reserveOk && form.otherDetails.trim().length > 0;
     if (path === "standard") return !!selectedDay && reserveOk && form.requirements.length > 0;
     return false;
@@ -396,6 +416,8 @@ export default function PublicBooking() {
         .pb-day.past { opacity: 0.25; cursor: not-allowed; }
         .pb-day.closed { opacity: 0.55; cursor: not-allowed; background: rgba(192,57,43,0.12); }
         .pb-slots.closed { color: var(--red); }
+        .pb-day.emerg { border-color: var(--red); border-style: dashed; }
+        .pb-slots.emerg { color: var(--red); font-weight: 600; }
         .pb-day.soon { border-style: dashed; }
         .pb-day.selected { border-color: var(--amber); box-shadow: inset 0 0 0 1px var(--amber); }
         .pb-daynum { font-size:12px; font-weight:600; color: var(--muted); }
@@ -505,6 +527,7 @@ export default function PublicBooking() {
                 )}
               </div>
             )}
+            {emergOnlyPick && !selectedDay && <EmergencyOnlyPanel onEmergency={() => { const d = emergOnlyPick; resetAll(); setPath("emergency"); setEmergencyDate1(d); }} />}
             {!isIng && selectedDay && selectedDay < minBookableISO && <EmergencyNudge />}
             {selectedDay && (
               <div className="pb-panel">
@@ -551,6 +574,7 @@ export default function PublicBooking() {
           <>
             <Calendar year={year} month={month} monthCursor={monthCursor} setMonthCursor={setMonthCursor} cells={cells}
               availability={availability} capFor={capFor} minBookableISO={minBookableISO} selectedDay={selectedDay} openDay={openDay} />
+            {emergOnlyPick && !selectedDay && <EmergencyOnlyPanel onEmergency={() => { const d = emergOnlyPick; resetAll(); setPath("emergency"); setEmergencyDate1(d); }} />}
             {selectedDay && selectedDay < minBookableISO && <EmergencyNudge />}
             {selectedDay && (
               <div className="pb-panel">
@@ -586,12 +610,12 @@ export default function PublicBooking() {
                 <div>
                   <label className="pb-label"><CalendarClock size={11} style={{ display: "inline", marginRight: 3 }} />First choice</label>
                   <input type="date" className="pb-input" min={todayISO()} value={emergencyDate1} onChange={(e) => setEmergencyDate1(e.target.value)} />
-                  <ClosedWarning iso={emergencyDate1} />
+                  <ClosedWarning iso={emergencyDate1} emergency />
                 </div>
                 <div>
                   <label className="pb-label"><CalendarClock size={11} style={{ display: "inline", marginRight: 3 }} />Second choice</label>
                   <input type="date" className="pb-input" min={todayISO()} value={emergencyDate2} onChange={(e) => setEmergencyDate2(e.target.value)} />
-                  <ClosedWarning iso={emergencyDate2} />
+                  <ClosedWarning iso={emergencyDate2} emergency />
                 </div>
               </div>
               <ResultAndSubmit result={result} canSubmit={canSubmit} submitting={submitting} submit={submit} termsViewed={termsViewed} setTermsViewed={setTermsViewed} termsAccepted={termsAccepted} setTermsAccepted={setTermsAccepted} />
