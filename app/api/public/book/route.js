@@ -120,6 +120,9 @@ export async function POST(request) {
     return NextResponse.json({ error: "Can't book a date in the past." }, { status: 400 });
   }
 
+  // Reserve day (optional for the API, asked for on the form): a fallback if the first choice is taken.
+  const reserveDate = body.secondDate && DATE_RE.test(body.secondDate) && body.secondDate >= todayISO() && body.secondDate !== date ? body.secondDate : null;
+
   try {
     const flags = [];
 
@@ -153,7 +156,7 @@ export async function POST(request) {
     const officeFlags = flags.join(" · ");
 
     const row = {
-      name, address, phone, email, reg, business, date, requirements, other_details: isOther ? otherDetails : null,
+      name, address, phone, email, reg, business, date, second_date: reserveDate, requirements, other_details: isOther ? otherDetails : null,
       is_non_runner: isNonRunner, symptoms, terms_accepted_at: new Date().toISOString(), heard_from: heardFrom,
       transport_type: transportType, estimated_days: estimatedDays,
       transport_status: transportType === "none" ? "not_required" : "pending",
@@ -176,7 +179,7 @@ export async function POST(request) {
     try {
       const needsReview = isOther || isChainJob || flags.length > 0;
       await sendBookingRequestNotification({
-        name, business, phone, email, reg, date, requirements, needsReview, otherDetails: isOther ? otherDetails : undefined,
+        name, business, phone, email, reg, date, reserveDate, requirements, needsReview, otherDetails: isOther ? otherDetails : undefined,
         isNonRunner, symptoms, transportType, estimatedDays, isIngenium, officeFlags,
       });
     } catch (emailError) {

@@ -83,6 +83,18 @@ const ContactFields = ({ form, setForm }) => (
   </>
 );
 
+// Reserve day, asked for on the standard and "other" routes so office has a
+// fallback if the first choice is taken (Chris, 18 Dec 2026).
+const ReserveDate = ({ selectedDay, reserveDate, setReserveDate }) => (
+  <div>
+    <label className="pb-label"><CalendarClock size={11} style={{ display: "inline", marginRight: 3 }} />Reserve day (in case your first choice is taken)</label>
+    <input type="date" className="pb-input" min={todayISO()} value={reserveDate} onChange={(e) => setReserveDate(e.target.value)} />
+    {reserveDate && reserveDate === selectedDay && (
+      <div style={{ fontSize: 12, color: "var(--red)", marginTop: 6 }}>Please pick a different day from your first choice.</div>
+    )}
+  </div>
+);
+
 // Shown when the customer picks a date inside the notice window — they can
 // still fill the form in and try (the server has the final say and offers
 // the same call/WhatsApp escape hatch if it's genuinely too soon), but this
@@ -214,6 +226,7 @@ export default function PublicBooking() {
   const [form, setForm] = useState({ name: "", address: "", phone: "", email: "", reg: "", business: BUSINESSES[0], requirements: [], otherDetails: "", isNonRunner: false, symptoms: "", heardFrom: "" });
   const [emergencyDate1, setEmergencyDate1] = useState("");
   const [emergencyDate2, setEmergencyDate2] = useState("");
+  const [reserveDate, setReserveDate] = useState("");
   const [transportType, setTransportType] = useState("none"); // "none" | "collect" | "collect_deliver" — chain jobs only, see TransportChoice
   // Standard path only: the customer's registration is checked first so JLR
   // Ingenium cars get their own availability. null until checked.
@@ -314,7 +327,7 @@ export default function PublicBooking() {
     setResult(null);
     setSelectedDay(null);
     setForm({ name: "", address: "", phone: "", email: "", reg: "", business: BUSINESSES[0], requirements: [], otherDetails: "", isNonRunner: false, symptoms: "", heardFrom: "" });
-    setEmergencyDate1(""); setEmergencyDate2("");
+    setEmergencyDate1(""); setEmergencyDate2(""); setReserveDate("");
     setVehicleCheck(null); setRegError(""); setDateOff(false); setRequestedDate("");
     setTransportType("none");
     setTermsViewed(false); setTermsAccepted(false);
@@ -324,8 +337,9 @@ export default function PublicBooking() {
     if (!form.name.trim() || !form.phone.trim() || !form.reg.trim() || !form.email.trim() || !form.symptoms.trim() || !form.heardFrom) return false;
     if (!termsAccepted) return false;
     if (path === "emergency") return !!emergencyDate1 && !!emergencyDate2;
-    if (path === "other") return !!selectedDay && form.otherDetails.trim().length > 0;
-    if (path === "standard") return !!selectedDay && form.requirements.length > 0;
+    const reserveOk = !!reserveDate && reserveDate !== selectedDay;
+    if (path === "other") return !!selectedDay && reserveOk && form.otherDetails.trim().length > 0;
+    if (path === "standard") return !!selectedDay && reserveOk && form.requirements.length > 0;
     return false;
   })();
 
@@ -340,8 +354,8 @@ export default function PublicBooking() {
     };
     const payload =
       path === "emergency" ? { ...base, isEmergency: true, date: emergencyDate1, secondDate: emergencyDate2 } :
-      path === "other" ? { ...base, date: selectedDay, requirements: ["Other"], otherDetails: form.otherDetails.trim() } :
-      { ...base, date: selectedDay, requirements: form.requirements, transportType: showTransportChoice ? transportType : "none", ingeniumFlow: isIng, dateNotAvailable: isIng && dateOff };
+      path === "other" ? { ...base, date: selectedDay, secondDate: reserveDate, requirements: ["Other"], otherDetails: form.otherDetails.trim() } :
+      { ...base, date: selectedDay, secondDate: reserveDate, requirements: form.requirements, transportType: showTransportChoice ? transportType : "none", ingeniumFlow: isIng, dateNotAvailable: isIng && dateOff };
     try {
       const res = await fetch("/api/public/book", {
         method: "POST",
@@ -510,6 +524,7 @@ export default function PublicBooking() {
                       </div>
                     )}
                   </div>
+                  <ReserveDate selectedDay={selectedDay} reserveDate={reserveDate} setReserveDate={setReserveDate} />
                   {showTransportChoice && <TransportChoice transportType={transportType} setTransportType={setTransportType} />}
                   <ResultAndSubmit result={result} canSubmit={canSubmit} submitting={submitting} submit={submit} termsViewed={termsViewed} setTermsViewed={setTermsViewed} termsAccepted={termsAccepted} setTermsAccepted={setTermsAccepted} />
                 </div>
@@ -535,6 +550,7 @@ export default function PublicBooking() {
                       value={form.otherDetails} onChange={(e) => setForm((f) => ({ ...f, otherDetails: e.target.value }))}
                     />
                   </div>
+                  <ReserveDate selectedDay={selectedDay} reserveDate={reserveDate} setReserveDate={setReserveDate} />
                   <ResultAndSubmit result={result} canSubmit={canSubmit} submitting={submitting} submit={submit} termsViewed={termsViewed} setTermsViewed={setTermsViewed} termsAccepted={termsAccepted} setTermsAccepted={setTermsAccepted} />
                 </div>
               </div>

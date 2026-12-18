@@ -9159,7 +9159,7 @@ function BookingRequestsTab({ requests, jobTypes, bookings, holidays, onAccept, 
                     {req.is_emergency ? (
                       <>1st choice {fmtDate(req.date)} · 2nd choice {req.second_date ? fmtDate(req.second_date) : "—"}</>
                     ) : (
-                      fmtDate(req.date)
+                      <>{fmtDate(req.date)}{req.second_date ? ` · reserve ${fmtDate(req.second_date)}` : ""}</>
                     )}
                   </div>
                 </div>
