@@ -198,19 +198,19 @@ const ResultAndSubmit = ({ result, canSubmit, submitting, submit, termsViewed, s
 // every request. mode "ingenium": JLR Ingenium slots (no minimum notice), where a
 // day with no slot left reads "Not available" and the customer can ask for another date.
 // Shorter wording for phones, where a day cell is only ~40px wide.
-const SHORT_LABELS = { "Availability": "Avail.", "Limited availability": "Limited", "Emergency only": "Emerg. only" };
+const SHORT_LABELS = { "Availability": "Avail.", "Limited availability": "Limited", "Emergency only": "Emerg. only", "Needs 7 days notice": "7 days notice" };
 
 const Calendar = ({ year, month, monthCursor, setMonthCursor, cells, availability, capFor, minBookableISO, selectedDay, openDay, mode = "standard" }) => (
-  <div className="pb-panel">
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
-      <button className="pb-btn" style={{ width: "auto", padding: "8px 12px" }} onClick={() => setMonthCursor(new Date(year, month - 1, 1))}><ChevronLeft size={16} /></button>
-      <div style={{ fontWeight: 700 }}>{monthCursor.toLocaleDateString("en-GB", { month: "long", year: "numeric" })}</div>
-      <button className="pb-btn" style={{ width: "auto", padding: "8px 12px" }} onClick={() => setMonthCursor(new Date(year, month + 1, 1))}><ChevronRight size={16} /></button>
+  <div className="pb-panel pb-cal">
+    <div className="pb-calhead" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+      <button className="pb-btn pb-calnav" style={{ width: "auto", padding: "8px 12px" }} onClick={() => setMonthCursor(new Date(year, month - 1, 1))}><ChevronLeft size={16} /></button>
+      <div className="pb-caltitle" style={{ fontWeight: 700 }}>{monthCursor.toLocaleDateString("en-GB", { month: "long", year: "numeric" })}</div>
+      <button className="pb-btn pb-calnav" style={{ width: "auto", padding: "8px 12px" }} onClick={() => setMonthCursor(new Date(year, month + 1, 1))}><ChevronRight size={16} /></button>
     </div>
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(7,minmax(0,1fr))", gap: 2, marginBottom: 4 }}>
+    <div className="pb-calweek" style={{ display: "grid", gridTemplateColumns: "repeat(7,minmax(0,1fr))", gap: 2, marginBottom: 4 }}>
       {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => <div key={d} style={{ fontSize: 10, color: "var(--muted)", textAlign: "center" }}>{d}</div>)}
     </div>
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(7,minmax(0,1fr))", gap: 4 }}>
+    <div className="pb-calgrid" style={{ display: "grid", gridTemplateColumns: "repeat(7,minmax(0,1fr))", gap: 4 }}>
       {cells.map((d, i) => {
         if (!d) return <div key={i} style={{ visibility: "hidden" }} />;
         const iso = `${year}-${String(month + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
@@ -423,6 +423,20 @@ export default function PublicBooking() {
         .pb-daynum { font-size:12px; font-weight:600; color: var(--muted); }
         .pb-slots { font-size:10px; overflow-wrap:anywhere; hyphens:auto; }
         .pb-short { display:none; }
+        /* Phone turned sideways: squash the month so all of it fits on screen at once —
+           day number and status sit on one line in a short cell. */
+        @media (orientation: landscape) and (max-height: 500px) {
+          .pb-cal { padding: 8px 12px !important; }
+          .pb-calhead { margin-bottom: 4px !important; }
+          .pb-calnav { padding: 4px 10px !important; }
+          .pb-caltitle { font-size: 14px; }
+          .pb-calweek { margin-bottom: 2px !important; }
+          .pb-calgrid { gap: 3px !important; }
+          .pb-day { min-height: 0; height: 34px; padding: 2px 6px; flex-direction: row; align-items: center; gap: 6px; overflow: hidden; }
+          .pb-daynum { font-size: 12px; }
+          .pb-slots { font-size: 10px; line-height: 1.1; overflow: hidden; }
+          .pb-long { display: none; } .pb-short { display: inline; }
+        }
         @media (max-width: 480px) { .pb-day { padding:4px 3px; } .pb-slots { font-size:9px; letter-spacing:-0.2px; } .pb-long { display:none; } .pb-short { display:inline; } }
         .pb-slots.green { color: var(--green); }
         .pb-slots.amber { color: var(--amber2); }
