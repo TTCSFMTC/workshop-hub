@@ -10493,6 +10493,47 @@ function JobBreakdown({ booking, jobTypes, parts }) {
 }
 
 
+// "Send invoice + write-up to customer email": opens a Gmail compose window
+// (to/subject/body prefilled — Gmail can't take attachments from a link) and
+// downloads the combined invoice + write-up PDF so it can be dropped straight in.
+// Nothing is sent from here; the office reviews and presses Send in Gmail.
+async function emailInvoiceAndWriteup(booking) {
+  const to = String(booking.email || "").replace(/^mailto:/i, "").trim();
+  const entered = to || (window.prompt("There's no email address on this booking — type the customer's email (or leave blank to fill it in in Gmail):", "") || "").trim();
+  const reg = booking.reg ? ` (${booking.reg})` : "";
+  const subject = `Your invoice and technical write-up${reg}`;
+  const body = `Hi ${firstName(booking.customerName)},
+
+Please find attached your invoice and the technical write-up for your vehicle${reg}.
+
+We always try to send these together, so you have the full picture of the work carried out in one go. If you have any questions at all, please don't hesitate to give us a call to discuss.
+
+Kind regards,
+Chris
+${booking.business || "Warrington 4x4"}`;
+  // Open Gmail first, synchronously, so the browser doesn't treat it as a blocked popup.
+  const gmail = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(entered)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  window.open(gmail, "_blank");
+  try {
+    const res = await fetch(`/api/office/invoice-with-writeup?bookingId=${encodeURIComponent(booking.id)}`);
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || "Couldn't build the PDF");
+    }
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${booking.reg || booking.customerName || "customer"} - invoice and write-up.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    window.alert("The invoice + write-up PDF has downloaded — drag it into the Gmail window to attach it, check the email, then press Send.");
+  } catch (e) {
+    window.alert(`Gmail is open, but the PDF couldn't be prepared: ${e.message || e}`);
+  }
+}
+
 // ---- Full job card detail ----
 function JobCardDetail({ card, booking, jobTypes, parts, onUpdate, onBack, onDelete, updateBooking, jobApprovals, addJobApproval, removeJobApproval }) {
   const setField = (field, val) => onUpdate({ [field]: val });
@@ -10713,6 +10754,12 @@ function JobCardDetail({ card, booking, jobTypes, parts, onUpdate, onBack, onDel
                     className="jc-btn-sm"
                     onClick={() => window.open(`/api/office/invoice-with-writeup?bookingId=${booking.id}`, "_blank")}
                   ><Printer size={13} /> Print invoice + write-up together</button>
+                  <button
+                    className="jc-btn-sm"
+                    style={{ marginLeft: 8 }}
+                    title="Opens Gmail with the customer's address and a short note filled in, and downloads the invoice + write-up PDF to attach"
+                    onClick={() => emailInvoiceAndWriteup(booking)}
+                  ><Mail size={13} /> Send invoice + write-up to customer email</button>
                 </div>
               )}
             </div>
