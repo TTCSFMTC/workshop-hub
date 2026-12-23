@@ -1,6 +1,6 @@
 "use client";
 
-import { isClosedDay, CLOSED_MESSAGE, isEmergencyOnlyDay, EMERGENCY_ONLY_MESSAGE } from "@/lib/holidayClosure";
+import { isClosedDay, CLOSED_MESSAGE, isEmergencyOnlyDay, EMERGENCY_ONLY_MESSAGE, HOLIDAY_NOTICE_UNTIL } from "@/lib/holidayClosure";
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { ChevronLeft, ChevronRight, Check, Wrench, AlertTriangle, HelpCircle, CalendarClock } from "lucide-react";
 import { fetchJobTypes } from "@/lib/data";
@@ -103,9 +103,18 @@ const EmergencyOnlyPanel = ({ onEmergency }) => (
   </div>
 );
 
+// Christmas closure notice at the top of the form (see HOLIDAY_NOTICE_UNTIL).
+const HolidayNotice = () => todayISO() > HOLIDAY_NOTICE_UNTIL ? null : (
+  <div className="pb-panel" style={{ borderColor: "#c0392b", background: "#2a1414", display: "flex", flexDirection: "column", gap: 8, fontSize: 14, lineHeight: 1.45 }}>
+    <div style={{ fontWeight: 800, fontSize: 16, color: "#ff8a7a" }}>We're closed for Christmas, but we're still being notified of your bookings for the new year.</div>
+    <div>Please choose your <strong>first choice day and a second choice</strong> in case your first is taken. The first day we can book in is <strong>Monday 4 January</strong>.</div>
+    <div><strong>Jobs booked in for the first two weeks of January qualify for our Christmas offer.</strong> Spaces are limited, first come, first served.</div>
+  </div>
+);
+
 const ReserveDate = ({ selectedDay, reserveDate, setReserveDate }) => (
   <div>
-    <label className="pb-label"><CalendarClock size={11} style={{ display: "inline", marginRight: 3 }} />Reserve day (in case your first choice is taken)</label>
+    <label className="pb-label"><CalendarClock size={11} style={{ display: "inline", marginRight: 3 }} />Second choice day (in case your first choice is taken)</label>
     <input type="date" className="pb-input" min={todayISO()} value={reserveDate} onChange={(e) => setReserveDate(e.target.value)} />
     {reserveDate && reserveDate === selectedDay && (
       <div style={{ fontSize: 12, color: "var(--red)", marginTop: 6 }}>Please pick a different day from your first choice.</div>
@@ -456,6 +465,7 @@ export default function PublicBooking() {
       <div className="pb-header"><Wrench size={20} color="var(--amber)" /> Book your vehicle in</div>
 
       <div className="pb-body">
+        <HolidayNotice />
         {path === null && (
           <>
             <button className="pb-option" onClick={() => setPath("standard")}>
