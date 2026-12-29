@@ -5223,7 +5223,8 @@ function bookingProfit(booking, jobTypes, parts, settings, bonusRates) {
   const extraCostsTotal = (booking.extraCosts || []).reduce((sum, c) => sum + (c.amount || 0), 0);
   const bonus = bookingBonus(booking, jobTypes, bonusRates);
   const { vat, profit: profitBeforeBonus } = computeProfit({ jobValue, labourCost, transportCost, partsCost, extraCostsTotal, vatRegistered: settings.vatRegistered });
-  return { jt, partsCost, jobValue, labourCost, transportCost, extraCostsTotal, bonus, vat, profit: profitBeforeBonus - bonus };
+  // bonus is returned for display only — it is deliberately not taken off profit.
+  return { jt, partsCost, jobValue, labourCost, transportCost, extraCostsTotal, bonus, vat, profit: profitBeforeBonus };
 }
 
 // How many of each job type have actually been completed — main job AND
@@ -5318,7 +5319,15 @@ function computeStaffWagesForMonth(month, staffWages, bonusRates, bookings) {
   const bonusPerPerson = bonusSharers.length > 0 ? totalBonusPot / bonusSharers.length : 0;
   const rowTotal = (w) => (w.basic || 0) + (w.weekendFullDays || 0) * WEEKEND_FULL_DAY_RATE + (w.weekendHalfDays || 0) * WEEKEND_HALF_DAY_RATE + bonusShareFor(w, bonusPerPerson);
   const totalOutlay = monthRows.reduce((sum, w) => sum + rowTotal(w), 0);
-  return { monthRows, bonusCounts, totalBonusPot, bonusPerPerson, totalOutlay, rowTotal };
+  // P&L, Monthly Totals and every profit figure count basic pay only. Weekend
+  // days and the team bonus are shown alongside but never deducted.
+  const basicTotal = monthRows.reduce((sum, w) => sum + (w.basic || 0), 0);
+  const weekendPay = (w) => (w.weekendFullDays || 0) * WEEKEND_FULL_DAY_RATE + (w.weekendHalfDays || 0) * WEEKEND_HALF_DAY_RATE;
+  const weekendTotal = monthRows.reduce((sum, w) => sum + weekendPay(w), 0);
+  const extrasRows = monthRows
+    .map((w) => ({ name: w.name, weekendFullDays: w.weekendFullDays || 0, weekendHalfDays: w.weekendHalfDays || 0, weekend: weekendPay(w), bonus: bonusShareFor(w, bonusPerPerson) }))
+    .filter((r) => r.weekend > 0 || r.bonus > 0);
+  return { monthRows, bonusCounts, totalBonusPot, bonusPerPerson, totalOutlay, rowTotal, basicTotal, weekendTotal, extrasTotal: weekendTotal + totalBonusPot, extrasRows };
 }
 
 function jobTypeCompletionCounts(bookings, jobTypes) {
@@ -5780,18 +5789,18 @@ function AdSpendAnalysis({ bookings, jobTypes, parts, bonusRates, staffWages, se
       const t = (takenBy[d] ||= { take: 0, profit: 0, count: 0 });
       t.take += revenueOf(b);
       const p = bookingProfit(b, jobTypes, parts, settings, bonusRates);
-      t.profit += p.profit + p.labourCost + p.bonus; // before labour — labour is charged per day below, not guessed per job
+      t.profit += p.profit + p.labourCost; // before labour — labour is charged per day below, not guessed per job
       t.count += 1;
     });
-    // Real wage bill for the month (basic + weekend pay, same rates as the wages
-    // report) spread evenly over its Mon–Fri days; bonus lands on the day the car is invoiced.
+    // Basic wages for the month spread evenly over its Mon–Fri days. Weekend pay and
+    // the team bonus are not counted; the bonus is shown on the day the car is invoiced.
     // Sam is paid £75 a day and only works Thursday, Friday and Saturday, so he's
     // charged on those days instead of being spread over the month.
     const SAM_DAY_RATE = STAFF_PAY_RULES.sam.perDay;
     const wageRows = (staffWages || []).filter((w) => w.month === monthKey && !/^sam$/i.test(String(w.name || "").trim()));
     const hasSam = (staffWages || []).some((w) => w.month === monthKey && /^sam$/i.test(String(w.name || "").trim()));
     const samDay = (iso) => hasSam && STAFF_PAY_RULES.sam.weekdays.includes(new Date(`${iso}T00:00:00`).getDay());
-    const monthWages = wageRows.reduce((s, w) => s + (w.basic || 0) + (w.weekendFullDays || 0) * WEEKEND_FULL_DAY_RATE + (w.weekendHalfDays || 0) * WEEKEND_HALF_DAY_RATE, 0);
+    const monthWages = wageRows.reduce((s, w) => s + (w.basic || 0), 0);
     const isWeekday = (iso) => { const dow = new Date(`${iso}T00:00:00`).getDay(); return dow !== 0 && dow !== 6; };
     const weekdays = Array.from({ length: dim }, (_, i) => `${monthKey}-${pad2(i + 1)}`).filter(isWeekday).length || 1;
     const bonusBy = {};
@@ -5809,7 +5818,7 @@ function AdSpendAnalysis({ bookings, jobTypes, parts, bonusRates, staffWages, se
       const basic = (isWeekday(date) ? monthWages / weekdays : 0) + (samDay(date) ? SAM_DAY_RATE : 0);
       const bonus = bonusBy[date] || 0;
       return { date, day: i + 1, future, spend, take: t.take, profit: t.profit, count: t.count,
-        basic, bonus, labour: basic + bonus, afterLabour: t.profit - (basic + bonus),
+        basic, bonus, labour: basic, afterLabour: t.profit - basic,
         pct: spend > 0 && t.profit > 0 ? (spend / t.profit) * 100 : null,
         roas: spend > 0 ? t.take / spend : null };
     });
@@ -5831,7 +5840,7 @@ function AdSpendAnalysis({ bookings, jobTypes, parts, bonusRates, staffWages, se
         </div>
       </div>
       <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 14 }}>
-        Meta (Facebook / Instagram) spend per day. Order take = bookings taken that day (all sources); profit = their profit after parts, transport and extra costs, before labour. Labour = that month's basic wages + weekend pay spread over the weekdays, plus the team bonus earned on cars invoiced that day.
+        Meta (Facebook / Instagram) spend per day. Order take = bookings taken that day (all sources); profit = their profit after parts, transport and extra costs, before labour. Labour = that month's basic wages spread over the weekdays. The team bonus is shown but not counted, and weekend pay is left out.
         {latest ? ` Spend data runs up to ${fmtDate(latest)}.` : adSpend === null ? " Loading spend…" : " No ad spend recorded yet."}
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginBottom: 16 }}>
@@ -5839,7 +5848,7 @@ function AdSpendAnalysis({ bookings, jobTypes, parts, bonusRates, staffWages, se
           ["Ad spend", gbp0(tot.spend), "var(--text)"],
           ["Order take", gbp0(tot.take), "var(--text)"],
           ["Profit on orders", gbp0(tot.profit), "var(--green)"],
-          ["Labour (wages + bonus)", gbp0(tot.labour), "var(--text)"],
+          ["Basic wages", gbp0(tot.labour), "var(--text)"],
           ["Profit after labour", gbp0(tot.profit - tot.labour), tot.profit - tot.labour >= 0 ? "var(--green)" : "var(--red)"],
           ["Spend as % of profit", tot.profit > 0 && tot.spend > 0 ? `${((tot.spend / tot.profit) * 100).toFixed(0)}%` : "—", "var(--amber2)"],
           ["Order take per £1 spent", tot.spend > 0 ? `£${(tot.take / tot.spend).toFixed(2)}` : "—", "var(--text)"],
@@ -5867,7 +5876,7 @@ function AdSpendAnalysis({ bookings, jobTypes, parts, bonusRates, staffWages, se
       />
       <div style={{ overflowX: "auto", marginTop: 16, maxHeight: 360, overflowY: "auto" }}>
         <table className="wb-table" style={{ width: "100%", fontSize: 12 }}>
-          <thead><tr><th>Day</th><th style={{ textAlign: "right" }}>Ad spend</th><th style={{ textAlign: "right" }}>Jobs taken</th><th style={{ textAlign: "right" }}>Order take</th><th style={{ textAlign: "right" }}>Profit</th><th style={{ textAlign: "right" }}>Wages (day)</th><th style={{ textAlign: "right" }}>Bonus (invoiced)</th><th style={{ textAlign: "right" }}>Profit after labour</th><th style={{ textAlign: "right" }}>Spend % of profit</th><th style={{ textAlign: "right" }}>Take per £1</th></tr></thead>
+          <thead><tr><th>Day</th><th style={{ textAlign: "right" }}>Ad spend</th><th style={{ textAlign: "right" }}>Jobs taken</th><th style={{ textAlign: "right" }}>Order take</th><th style={{ textAlign: "right" }}>Profit</th><th style={{ textAlign: "right" }}>Wages (day)</th><th style={{ textAlign: "right" }}>Bonus (not counted)</th><th style={{ textAlign: "right" }}>Profit after labour</th><th style={{ textAlign: "right" }}>Spend % of profit</th><th style={{ textAlign: "right" }}>Take per £1</th></tr></thead>
           <tbody>
             {upToToday.map((d) => (
               <tr key={d.date}>
@@ -6336,9 +6345,9 @@ function MonthlyTotalsTab({ bookings, jobTypes, parts, settings, staffWages, bon
       const frozen = plSnapshots.find((x) => x.month === key);
       const wages = computeStaffWagesForMonth(key, staffWages, bonusRates, bookings);
       const net = frozen ? frozen.snapshot.netProfit
-        : totals.jobValue - totals.vat - totals.partsCost - totals.transportCost - totals.extraCostsTotal - wages.totalOutlay - fixedCostsTotal;
+        : totals.jobValue - totals.vat - totals.partsCost - totals.transportCost - totals.extraCostsTotal - wages.basicTotal - fixedCostsTotal;
       const label = new Date(`${key}-01T00:00:00`).toLocaleDateString("en-GB", { month: "short", year: "numeric" });
-      return { key, label, isCurrent: key === currentKey, booked: booked[key] || 0, invoiced: invoiced[key] || 0, net, frozen: !!frozen, noWages: wages.monthRows.length === 0 && !frozen };
+      return { key, label, isCurrent: key === currentKey, booked: booked[key] || 0, invoiced: invoiced[key] || 0, net, extras: wages.extrasTotal, frozen: !!frozen, noWages: wages.monthRows.length === 0 && !frozen };
     });
   }, [months, bookings, staffWages, bonusRates, fixedCosts, plSnapshots]);
 
@@ -6350,11 +6359,11 @@ function MonthlyTotalsTab({ bookings, jobTypes, parts, settings, staffWages, bon
         <TrendingUp size={16} color="var(--amber)" /> Month by month — booked, invoiced, made
       </div>
       <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 12 }}>
-        Booked in = jobs dropped off that month. Invoiced = jobs finished that month with a Zoho invoice raised. Net profit = the month's P&amp;L figure after VAT, parts, wages and fixed costs.
+        Booked in = jobs dropped off that month. Invoiced = jobs finished that month with a Zoho invoice raised. Net profit = the month's P&amp;L figure after VAT, parts, basic wages and fixed costs. Staff bonus and weekend days are not taken off.
       </div>
       <div style={{ overflowX: "auto" }}>
         <table className="wb-table">
-          <thead><tr><th>Month</th><th>Booked in</th><th>Invoiced</th><th>Invoiced vs booked</th><th>Net profit</th></tr></thead>
+          <thead><tr><th>Month</th><th>Booked in</th><th>Invoiced</th><th>Invoiced vs booked</th><th>Net profit</th><th title="Shown for information — not taken off net profit">Bonus + weekend (not counted)</th></tr></thead>
           <tbody>
             {rows.map((r) => {
               const pct = r.booked > 0 ? Math.round((r.invoiced / r.booked) * 100) : null;
@@ -6368,6 +6377,7 @@ function MonthlyTotalsTab({ bookings, jobTypes, parts, settings, staffWages, bon
                     {r.net < 0 ? "−" : ""}{money(Math.abs(r.net))}
                     {r.noWages && <span title="No staff wages entered for this month, so net profit is overstated" style={{ marginLeft: 6, color: "var(--amber2)" }}>⚠</span>}
                   </td>
+                  <td className="wh-mono" style={{ color: "var(--muted)" }}>{money(r.extras)}</td>
                 </tr>
               );
             })}
@@ -6579,7 +6589,7 @@ function ProfitabilityTab({ bookings, jobTypes, parts, settings, updateBooking, 
                 <SortableTh label="Labour" sortKey="labour" sortBy={sortBy} onClick={toggleSort} />
                 <SortableTh label="Transport" sortKey="transport" sortBy={sortBy} onClick={toggleSort} />
                 <SortableTh label="Extra costs" sortKey="extra" sortBy={sortBy} onClick={toggleSort} />
-                <SortableTh label="Bonus" sortKey="bonus" sortBy={sortBy} onClick={toggleSort} />
+                <SortableTh label="Bonus (not counted)" sortKey="bonus" sortBy={sortBy} onClick={toggleSort} />
                 <SortableTh label="Profit" sortKey="profit" sortBy={sortBy} onClick={toggleSort} />
                 <th style={{ textAlign: "right" }}></th>
               </tr></thead>
@@ -6682,7 +6692,7 @@ function ProfitabilityTab({ bookings, jobTypes, parts, settings, updateBooking, 
                           £{r.extraCostsTotal.toFixed(2)}
                         </span>
                       </td>
-                      <td className="wh-mono" style={{ color: r.bonus > 0 ? "var(--amber2)" : "var(--muted)" }} title="Team bonus earned on this car (bonus types on its job types) — taken off the profit">£{r.bonus.toFixed(2)}</td>
+                      <td className="wh-mono" style={{ color: r.bonus > 0 ? "var(--amber2)" : "var(--muted)" }} title="Team bonus earned on this car (bonus types on its job types) — shown only, not taken off the profit">£{r.bonus.toFixed(2)}</td>
                       <td className="wh-mono" style={{ color: r.profit >= 0 ? "var(--green)" : "var(--red)" }}>£{r.profit.toFixed(2)}</td>
                       <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
                         <button
@@ -7049,12 +7059,13 @@ function ProfitAndLossSection({ months, bonusRates, staffWages, fixedCosts, book
     // counting the same wages twice, once estimated per job and once for
     // real at the end of the month.
     const grossProfit = totals.jobValue - totals.vat - totals.partsCost;
-    const netProfit = grossProfit - totals.transportCost - totals.extraCostsTotal - wages.totalOutlay - fixedCostsTotal;
+    const netProfit = grossProfit - totals.transportCost - totals.extraCostsTotal - wages.basicTotal - fixedCostsTotal;
     return {
       revenue: totals.jobValue, vat: totals.vat, partsCost: totals.partsCost, grossProfit,
       transportCost: totals.transportCost, extraCostsTotal: totals.extraCostsTotal,
-      staffWagesTotal: wages.totalOutlay,
-      staffWagesRows: wages.monthRows.map((w) => ({ name: w.name, total: wages.rowTotal(w) })),
+      staffWagesTotal: wages.basicTotal,
+      staffWagesRows: wages.monthRows.map((w) => ({ name: w.name, total: w.basic || 0 })),
+      extrasRows: wages.extrasRows, extrasTotal: wages.extrasTotal, weekendTotal: wages.weekendTotal,
       bonusPotTotal: wages.totalBonusPot,
       fixedCostsTotal, fixedCostsRows: fixedCosts.map((f) => ({ name: f.name, amount: f.amount })),
       netProfit,
@@ -7155,9 +7166,23 @@ function ProfitAndLossSection({ months, bonusRates, staffWages, fixedCosts, book
       {line("Gross profit", shown.grossProfit, { bold: true, rule: true })}
       {line("Transport cost", shown.transportCost, { negative: true })}
       {line("Extra costs", shown.extraCostsTotal, { negative: true })}
-      {line("Staff wages (incl. bonus)", shown.staffWagesTotal, { negative: true })}
+      {line("Staff wages (basic)", shown.staffWagesTotal, { negative: true })}
       {line("Fixed costs", shown.fixedCostsTotal, { negative: true })}
       {line("Net profit", shown.netProfit, { bold: true, rule: true, color: shown.netProfit >= 0 ? "var(--green)" : "var(--red)" })}
+
+      <div style={{ marginTop: 14, padding: "10px 12px", background: "var(--panel2)", borderRadius: 6 }}>
+        <div style={{ fontSize: 11, color: "var(--muted)", textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 6 }}>Staff bonus &amp; weekend days — shown only, not counted above</div>
+        {(shown.extrasRows || []).map((r, i) => (
+          <div key={i} style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 12.5, padding: "3px 0" }}>
+            <span>{r.name} <span style={{ color: "var(--muted)" }}>— weekend £{r.weekend.toFixed(2)} ({r.weekendFullDays} full, {r.weekendHalfDays} half) · bonus £{r.bonus.toFixed(2)}</span></span>
+            <span className="wh-mono">£{(r.weekend + r.bonus).toFixed(2)}</span>
+          </div>
+        ))}
+        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, fontWeight: 700, paddingTop: 6, marginTop: 4, borderTop: "1px solid var(--line)" }}>
+          <span>Total (bonus pot £{(shown.bonusPotTotal || 0).toFixed(2)} + weekend £{(shown.weekendTotal || 0).toFixed(2)})</span>
+          <span className="wh-mono">£{(shown.extrasTotal || 0).toFixed(2)}</span>
+        </div>
+      </div>
 
       <button className="wb-btn-ghost" style={{ marginTop: 14 }} onClick={() => setShowDetail((v) => !v)}>
         <ChevronDown size={13} style={{ transform: showDetail ? "rotate(180deg)" : "none" }} /> {showDetail ? "Hide" : "Show"} detail
@@ -7165,7 +7190,7 @@ function ProfitAndLossSection({ months, bonusRates, staffWages, fixedCosts, book
       {showDetail && (
         <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--line)", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 20 }}>
           <div>
-            <div style={{ fontSize: 11, color: "var(--muted)", textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 6 }}>Staff wages (bonus pot £{shown.bonusPotTotal.toFixed(2)})</div>
+            <div style={{ fontSize: 11, color: "var(--muted)", textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 6 }}>Basic wages</div>
             {shown.staffWagesRows.length === 0 && <div style={{ fontSize: 12, color: "var(--muted)" }}>Nobody on this month's list.</div>}
             {shown.staffWagesRows.map((w, i) => (
               <div key={i} style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5, padding: "3px 0" }}>
