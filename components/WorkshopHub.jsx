@@ -1984,7 +1984,7 @@ export default function WorkshopHub() {
         </div>
       </div>
 
-      <TechHoursHost />
+      <TechHoursHost jobTypes={jobTypes} />
 
       {mode === "office" ? (
         <OfficeMode
@@ -3143,26 +3143,41 @@ const techHoursText = (b) => (b.techHours || []).map((t) => `${t.name} ${t.hours
 
 // The pop-up is mounted once (TechHoursHost) and opened from anywhere.
 let openTechHours = null;
-const editTechHours = (booking, updateBooking) => openTechHours?.({ booking, onSave: (techHours) => updateBooking(booking.id, { techHours }) });
+const editTechHours = (booking, updateBooking) => openTechHours?.({ booking, onSave: (patch) => updateBooking(booking.id, patch) });
+// Productivity = book hours ÷ real hours, so over 100% is quicker than book.
+const hasBookAndReal = (b) => b.bookHours > 0 && techHoursTotal(b) > 0;
 // Runs `proceed` straight away if the hours are already recorded, otherwise asks
 // first. Cancelling the pop-up leaves the job as it was.
 const withTechHours = (booking, proceed) => {
-  if (techHoursTotal(booking) > 0 || !openTechHours) return proceed({});
-  openTechHours({ booking, onSave: (techHours) => proceed({ techHours }) });
+  if (hasBookAndReal(booking) || !openTechHours) return proceed({});
+  openTechHours({ booking, onSave: proceed });
 };
 
-function TechHoursModal({ booking, onSave, onClose }) {
+function TechHoursModal({ booking, jobTypes, onSave, onClose }) {
+  // Book time starts from the standard times on the booking's job types.
+  const [book, setBook] = useState(() => {
+    if (booking.bookHours > 0) return String(booking.bookHours);
+    const standard = [booking.jobTypeId, ...(booking.extraJobTypeIds || [])].reduce((sum, id) => sum + (jobHours((jobTypes || []).find((j) => j.id === id)) || 0), 0);
+    return standard > 0 ? String(standard) : "";
+  });
+  const bookHours = parseFloat(book) || 0;
   const [hours, setHours] = useState(() => Object.fromEntries((booking.techHours || []).map((t) => [t.name, String(t.hours)])));
   const list = TECHNICIANS.map((name) => ({ name, hours: parseFloat(hours[name]) || 0 })).filter((t) => t.hours > 0);
   const total = list.reduce((sum, t) => sum + t.hours, 0);
-  const save = () => { if (total > 0) { onClose(); onSave(list); } };
+  const ready = total > 0 && bookHours > 0;
+  const save = () => { if (ready) { onClose(); onSave({ techHours: list, bookHours }); } };
   return (
     <div className="wb-modal-backdrop" style={{ zIndex: 140, alignItems: "center" }} onClick={(e) => { e.stopPropagation(); onClose(); }}>
       <div className="wb-modal" style={{ maxWidth: 380, padding: 18 }} onClick={(e) => e.stopPropagation()}>
         <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 4 }}>Who worked on it, and how long?</div>
         <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 12 }}>
-          {booking.customerName || "Unnamed"} {booking.reg ? `· ${booking.reg}` : ""}. Enter hours for whoever did this job — Ernesto, Ervin or both. Their trainees are included automatically.
+          {booking.customerName || "Unnamed"} {booking.reg ? `· ${booking.reg}` : ""}. Enter the book time for the job, then the real time for whoever did it — Ernesto, Ervin or both. Their trainees are included automatically.
         </div>
+        <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 12, paddingBottom: 12, borderBottom: "1px solid var(--line)", fontSize: 14, fontWeight: 700 }}>
+          <span>Book time</span>
+          <input type="number" step="0.5" min="0" inputMode="decimal" className="wb-input" style={{ width: 110 }} placeholder="hours" value={book} onChange={(e) => setBook(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") save(); }} />
+        </label>
+        <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 8 }}>Real time</div>
         {TECHNICIANS.map((name) => (
           <label key={name} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 8, fontSize: 14 }}>
             <span>{name} <span style={{ color: "var(--muted)", fontSize: 12 }}>(with {TEAMS[name].join(" and ")})</span></span>
@@ -3174,10 +3189,10 @@ function TechHoursModal({ booking, onSave, onClose }) {
           </label>
         ))}
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginTop: 14 }}>
-          <span style={{ fontSize: 12, color: "var(--muted)" }}>Total {total}h</span>
+          <span style={{ fontSize: 12, color: "var(--muted)" }}>Real {total}h{ready ? ` · ${Math.round((bookHours / total) * 100)}% productive` : ""}</span>
           <span style={{ display: "flex", gap: 8 }}>
             <button className="wb-btn-ghost" onClick={onClose}>Cancel</button>
-            <button className="wb-btn" disabled={total <= 0} onClick={save}>Save</button>
+            <button className="wb-btn" disabled={!ready} onClick={save}>Save</button>
           </span>
         </div>
       </div>
@@ -3185,10 +3200,10 @@ function TechHoursModal({ booking, onSave, onClose }) {
   );
 }
 
-function TechHoursHost() {
+function TechHoursHost({ jobTypes }) {
   const [request, setRequest] = useState(null);
   useEffect(() => { openTechHours = setRequest; return () => { openTechHours = null; }; }, []);
-  return request ? <TechHoursModal key={request.booking.id} {...request} onClose={() => setRequest(null)} /> : null;
+  return request ? <TechHoursModal key={request.booking.id} {...request} jobTypes={jobTypes} onClose={() => setRequest(null)} /> : null;
 }
 
 // DONE / COMP behaviour lives here so the calendar buttons and the Jobs tab
@@ -6355,6 +6370,37 @@ function StaffWagesSection({ months, bonusRates, addBonusRate, updateBonusRate, 
 
 // Completed, priced bookings grouped by the month they finished, with each
 // month's totals — shared by the Profitability tab and the Monthly Totals tab.
+// Book hours against real hours for the month, per lead technician's team.
+function ProductivityPanel({ productivity }) {
+  const total = productivity.teams.reduce((acc, t) => ({ book: acc.book + t.book, real: acc.real + t.real }), { book: 0, real: 0 });
+  const line = (label, t, bold) => {
+    const pct = t.real > 0 ? Math.round((t.book / t.real) * 100) : null;
+    return (
+      <tr key={label} style={bold ? { fontWeight: 700 } : undefined}>
+        <td>{label}</td>
+        <td className="wh-mono">{Number(t.book.toFixed(1))}h</td>
+        <td className="wh-mono">{Number(t.real.toFixed(1))}h</td>
+        <td className="wh-mono" style={{ fontWeight: 700, color: pct === null ? "var(--muted)" : pct >= 100 ? "var(--green)" : "var(--red)" }}>{pct === null ? "—" : `${pct}%`}</td>
+      </tr>
+    );
+  };
+  return (
+    <div style={{ marginBottom: 12, padding: "10px 12px", background: "var(--panel2)", borderRadius: 6 }}>
+      <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}>Productivity</div>
+      <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 8 }}>
+        Book time ÷ real time. Over 100% is quicker than book. Based on {productivity.jobs} job{productivity.jobs !== 1 ? "s" : ""} with both times{productivity.unmeasured > 0 ? `; ${productivity.unmeasured} still to be entered` : ""}.
+      </div>
+      <table className="wb-table">
+        <thead><tr><th>Team</th><th>Book time</th><th>Real time</th><th>Productivity</th></tr></thead>
+        <tbody>
+          {productivity.teams.map((t) => line(`${t.lead} + ${TEAMS[t.lead].join(" + ")}`, t))}
+          {line("Workshop total", total, true)}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function computeProfitMonths(bookings, jobTypes, parts, settings, bonusRates, staffWages = []) {
     const priced = bookings.filter((b) => (b.jobValue || 0) > 0);
     const completed = priced.filter((b) => b.completed);
@@ -6381,6 +6427,17 @@ function computeProfitMonths(bookings, jobTypes, parts, settings, bonusRates, st
       });
       const labourFor = (b) => teams.reduce((sum, t) => sum + t.rate * hoursFor(b, t.lead), 0);
       const labourShare = shared ? { teams, missing: monthJobs.filter((b) => !(techHoursTotal(b) > 0)).length } : null;
+      // Productivity only uses jobs with both a book and a real time. A job both
+      // leads worked on splits its book time in proportion to their real hours.
+      const measured = monthJobs.filter(hasBookAndReal);
+      const productivity = !shared ? null : {
+        jobs: measured.length, unmeasured: monthJobs.length - measured.length,
+        teams: TECHNICIANS.map((lead) => ({
+          lead,
+          book: measured.reduce((sum, b) => sum + b.bookHours * (hoursFor(b, lead) / techHoursTotal(b)), 0),
+          real: measured.reduce((sum, b) => sum + hoursFor(b, lead), 0),
+        })),
+      };
       const rows = monthJobs
         .map((b) => ({ booking: b, ...bookingProfit(b, jobTypes, parts, settings, bonusRates, shared ? labourFor(b) : null) }))
         .sort((a, b) => (a.booking.date < b.booking.date ? 1 : -1));
@@ -6403,7 +6460,7 @@ function computeProfitMonths(bookings, jobTypes, parts, settings, bonusRates, st
         });
       });
       const jobTypeBreakdown = Object.entries(jobTypeCounts).sort((a, b) => b[1] - a[1]);
-      return { key, label, rows, totals, jobTypeBreakdown, labourShare };
+      return { key, label, rows, totals, jobTypeBreakdown, labourShare, productivity };
     });
     return { monthList, unpricedCount, notYetCompleteCount };
 }
@@ -6663,6 +6720,7 @@ function ProfitabilityTab({ bookings, jobTypes, parts, settings, updateBooking, 
               {activeMonth.labourShare.teams.every((t) => t.pool === 0) && <div style={{ color: "var(--red)", marginTop: 4 }}>No technician wages are entered for this month yet (see Staff wages above).</div>}
             </div>
           )}
+          {activeMonth.productivity && <ProductivityPanel productivity={activeMonth.productivity} />}
           {activeMonth.jobTypeBreakdown.length > 0 && (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))", gap: 6, marginBottom: 12 }}>
               {activeMonth.jobTypeBreakdown.map(([name, count]) => (
@@ -6768,6 +6826,11 @@ function ProfitabilityTab({ bookings, jobTypes, parts, settings, updateBooking, 
                             >
                               {techHoursTotal(r.booking) > 0 ? techHoursText(r.booking) : "Add hours"}
                             </button>
+                            {hasBookAndReal(r.booking) && (
+                              <div style={{ fontSize: 10, color: r.booking.bookHours >= techHoursTotal(r.booking) ? "var(--green)" : "var(--red)" }}>
+                                book {r.booking.bookHours}h · {Math.round((r.booking.bookHours / techHoursTotal(r.booking)) * 100)}%
+                              </div>
+                            )}
                           </>
                         ) : editing ? (
                           <input
