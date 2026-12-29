@@ -3228,7 +3228,7 @@ function toggleCollectedComplete(booking, updateBooking, jobTypes) {
 
 function TrafficLightButtons({ booking, updateBooking, showCollected = true, onMarkArrived, jobTypes, onSend }) {
   return (
-    <div style={{ display: "flex", gap: 8 }}>
+    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
       <TrafficLightButton
         on={booking.arrived} color="var(--red)" textOn="#fff" label="IN"
         title={booking.arrived ? "Mark as not yet arrived" : "Mark vehicle arrived"}
@@ -3246,8 +3246,8 @@ function TrafficLightButtons({ booking, updateBooking, showCollected = true, onM
       />
       {showCollected && (
         <TrafficLightButton
-          on={booking.completed} color="var(--green)" textOn="#fff" label="COMP"
-          title={booking.completed ? "Mark as not yet collected" : "Mark collected — counts in Profitability"}
+          on={booking.completed} color="var(--green)" textOn="#fff" label="COLLECTED & PAID"
+          title={booking.completed ? "Mark as not yet collected and paid" : "Mark collected and paid — counts in Profitability"}
           onClick={() => toggleCollectedComplete(booking, updateBooking, jobTypes)}
         />
       )}
@@ -4589,7 +4589,7 @@ function JobsTableTab({ bookings, jobTypes, parts, updateBooking, onOpenBooking,
             <tr>
               <th style={{ width: 30 }}><input type="checkbox" checked={allVisibleSelected} onChange={toggleAllVisible} /></th>
               <th>Date</th><th>Customer</th><th>Reg</th><th>Business</th><th>Job type</th><th>Status</th>
-              <th style={{ textAlign: "center" }}>Done</th><th style={{ textAlign: "center" }}>Complete &amp; invoice</th>
+              <th style={{ textAlign: "center" }}>Done</th><th style={{ textAlign: "center" }}>Collected &amp; paid (+ invoice)</th>
             </tr>
           </thead>
           <tbody>
