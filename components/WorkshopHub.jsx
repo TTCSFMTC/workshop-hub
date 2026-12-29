@@ -2104,6 +2104,15 @@ function OfficeMode({
   };
   useEffect(() => { refreshBookingRequests(); }, []);
 
+  // Pull invoice totals back from Zoho (edits, nils, voids) on opening and
+  // every 10 minutes; changed bookings arrive through the realtime feed.
+  useEffect(() => {
+    const sync = () => fetch("/api/office/zoho-invoice/sync", { method: "POST" }).catch(() => {});
+    sync();
+    const timer = setInterval(sync, 10 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, []);
+
   // Permanently deletes a website request (duplicates, junk). The request
   // itself can't come back, but what it said and why it went is written to
   // Corrections & Deletions so it isn't just gone without trace.
@@ -3454,6 +3463,7 @@ function IntakeConfirmationModal({ booking, jobTypes, onClose, onConfirmed }) {
               {jt?.name || "—"}{extraJts.length > 0 && ` + ${extraJts.map((e) => e.name).join(" + ")}`}
             </div>
             {booking.jobValue ? <div style={{ fontSize: 13, color: "var(--amber2)", marginTop: 4 }} className="wh-mono">£{Number(booking.jobValue).toFixed(2)}</div> : null}
+            {invoiceDiffers(booking) && <div style={{ fontSize: 13, color: "var(--red)", fontWeight: 700 }}>Zoho invoice now £{booking.invoiceTotal.toFixed(2)}{booking.invoiceStatus === "void" ? " (voided)" : ""}</div>}
           </div>
 
           <div className="jc-card" style={{ marginBottom: 12 }}>
@@ -4938,6 +4948,12 @@ function internalCostForBooking(booking, jobTypes, parts) {
   return partsCostForBooking(booking, jobTypes, parts, true) - partsCostForBooking(booking, jobTypes, parts, false);
 }
 // Shared by the per-booking cost block and the Profitability tab's rollup.
+// The money a job actually brings in. Once a booking has a Zoho invoice and its
+// total has been read back, that wins over the quoted price — so an invoice
+// edited, nilled or voided in Zoho flows through to every income figure.
+const revenueOf = (b) => (b.zohoInvoiceId && b.invoiceTotal != null ? b.invoiceTotal : b.jobValue || 0);
+const invoiceDiffers = (b) => !!b.zohoInvoiceId && b.invoiceTotal != null && Math.abs(b.invoiceTotal - (b.jobValue || 0)) > 0.05;
+
 function computeProfit({ jobValue, labourCost, transportCost, partsCost, extraCostsTotal, vatRegistered }) {
   const vat = vatRegistered ? jobValue - jobValue / 1.2 : 0;
   return { vat, profit: jobValue - vat - partsCost - labourCost - transportCost - (extraCostsTotal || 0) };
@@ -5063,7 +5079,7 @@ function JobCostBlock({ booking, jt, jobTypes, parts, settings, updateBooking, a
       {open && (
         <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-            <div><label className="wb-label">Job value £</label><input type="number" className="wb-input" value={booking.jobValue || ""} onChange={(e) => updateBooking(booking.id, { jobValue: parseFloat(e.target.value) || 0 })} /></div>
+            <div><label className="wb-label">Job value £</label><input type="number" className="wb-input" value={booking.jobValue || ""} onChange={(e) => updateBooking(booking.id, { jobValue: parseFloat(e.target.value) || 0 })} />{invoiceDiffers(booking) && <div style={{ fontSize: 11, color: "var(--red)", marginTop: 4 }}>Zoho invoice now £{booking.invoiceTotal.toFixed(2)} — the figures use this</div>}</div>
             <div><label className="wb-label">Transport £</label><input type="number" className="wb-input" value={booking.transportCost || ""} onChange={(e) => updateBooking(booking.id, { transportCost: parseFloat(e.target.value) || 0 })} /></div>
           </div>
           {/* Labour cost is deliberately not editable here — Profitability is
@@ -5203,7 +5219,7 @@ function bookingProfit(booking, jobTypes, parts, settings, bonusRates) {
   // wins over the auto-computed BOM total — for jobs where the recipe on
   // file doesn't match what was actually bought for that particular vehicle.
   const partsCost = booking.partsCostOverride != null ? booking.partsCostOverride : partsCostForBooking(booking, jobTypes, parts);
-  const jobValue = booking.jobValue || 0, labourCost = booking.labourCost || 0, transportCost = booking.transportCost || 0;
+  const jobValue = revenueOf(booking), labourCost = booking.labourCost || 0, transportCost = booking.transportCost || 0;
   const extraCostsTotal = (booking.extraCosts || []).reduce((sum, c) => sum + (c.amount || 0), 0);
   const bonus = bookingBonus(booking, jobTypes, bonusRates);
   const { vat, profit: profitBeforeBonus } = computeProfit({ jobValue, labourCost, transportCost, partsCost, extraCostsTotal, vatRegistered: settings.vatRegistered });
@@ -5416,12 +5432,12 @@ function ForecastTab({ bookings, jobTypes, parts, bonusRates, staffWages, settin
     });
     return Object.keys(byMonth).sort().map((key) => {
       const rows = byMonth[key];
-      const jobValue = rows.reduce((sum, b) => sum + (b.jobValue || 0), 0);
+      const jobValue = rows.reduce((sum, b) => sum + revenueOf(b), 0);
       // Actually invoiced (a real Zoho invoice raised) vs still just booked
       // in — the gauge below splits on this rather than a flat "hit target
       // or not" colour, since a month can look fully booked while most of
       // that value hasn't actually been billed yet.
-      const invoicedValue = rows.reduce((sum, b) => sum + (b.zohoInvoiceId ? (b.jobValue || 0) : 0), 0);
+      const invoicedValue = rows.reduce((sum, b) => sum + (b.zohoInvoiceId ? revenueOf(b) : 0), 0);
       const notInvoicedValue = jobValue - invoicedValue;
       const unpriced = rows.filter((b) => !(b.jobValue > 0)).length;
       const label = new Date(`${key}-01T00:00:00`).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
@@ -5690,7 +5706,7 @@ function MonthPaceComparison({ bookings }) {
     const finishKeyOf = (b) => (b.completed && b.completedAt ? new Date(b.completedAt).toISOString().slice(0, 10) : lastWorkingDay(b.date, b.days)).slice(0, 7);
     const build = (key) => {
       const rows = bookings.filter((b) => b.date && !b.customerCancelled && finishKeyOf(b) === key && b.createdAt)
-        .map((b) => ({ value: b.jobValue || 0, taken: ukDay(b.createdAt), done: b.completed && b.completedAt ? ukDay(b.completedAt) : null }));
+        .map((b) => ({ value: revenueOf(b), taken: ukDay(b.createdAt), done: b.completed && b.completedAt ? ukDay(b.completedAt) : null }));
       const dim = daysInMonthKey(key);
       const upTo = (d) => `${key}-${pad2(Math.min(d, dim))}`;
       const cum = Array.from({ length: dim }, (_, i) => rows.filter((r) => r.taken <= upTo(i + 1)).reduce((s, r) => s + r.value, 0));
@@ -5762,7 +5778,7 @@ function AdSpendAnalysis({ bookings, jobTypes, parts, bonusRates, staffWages, se
       const d = ukDay(b.createdAt);
       if (d.slice(0, 7) !== monthKey) return;
       const t = (takenBy[d] ||= { take: 0, profit: 0, count: 0 });
-      t.take += b.jobValue;
+      t.take += revenueOf(b);
       const p = bookingProfit(b, jobTypes, parts, settings, bonusRates);
       t.profit += p.profit + p.labourCost + p.bonus; // before labour — labour is charged per day below, not guessed per job
       t.count += 1;
@@ -6310,8 +6326,8 @@ function MonthlyTotalsTab({ bookings, jobTypes, parts, settings, staffWages, bon
     bookings.forEach((b) => {
       if (!b.date || !(b.jobValue > 0)) return;
       const bk = b.date.slice(0, 7);
-      booked[bk] = (booked[bk] || 0) + b.jobValue;
-      if (b.zohoInvoiceId) { const fk = finishMonth(b); invoiced[fk] = (invoiced[fk] || 0) + b.jobValue; }
+      booked[bk] = (booked[bk] || 0) + revenueOf(b);
+      if (b.zohoInvoiceId) { const fk = finishMonth(b); invoiced[fk] = (invoiced[fk] || 0) + revenueOf(b); }
     });
     const keys = new Set([...Object.keys(booked), ...Object.keys(invoiced), ...months.monthList.map((m) => m.key)]);
     const fixedCostsTotal = fixedCosts.reduce((sum, f) => sum + (f.amount || 0), 0);
@@ -6606,7 +6622,10 @@ function ProfitabilityTab({ bookings, jobTypes, parts, settings, updateBooking, 
                       <td style={{ color: r.booking.zohoInvoiceId ? "var(--green)" : "var(--muted)", fontWeight: r.booking.zohoInvoiceId ? 700 : 400 }}>
                         {r.booking.zohoInvoiceId ? "Yes" : "No"}
                       </td>
-                      <td className="wh-mono">£{r.jobValue.toFixed(2)}</td>
+                      <td className="wh-mono">
+                        £{r.jobValue.toFixed(2)}
+                        {invoiceDiffers(r.booking) && <div style={{ fontSize: 10, color: "var(--red)" }} title="The Zoho invoice no longer matches the quoted price">quoted £{(r.booking.jobValue || 0).toFixed(2)}</div>}
+                      </td>
                       <td className="wh-mono" style={{ color: "var(--muted)" }}>£{r.vat.toFixed(2)}</td>
                       <td className="wh-mono">
                         {editing ? (
@@ -7064,7 +7083,7 @@ function ProfitAndLossSection({ months, bonusRates, staffWages, fixedCosts, book
   // yet but scheduled to finish by then.
   const monthEstimate = useMemo(() => {
     const bookedRows = bookings.filter((b) => b.date && b.date.slice(0, 7) === month);
-    const bookedValue = bookedRows.reduce((sum, b) => sum + (b.jobValue || 0), 0);
+    const bookedValue = bookedRows.reduce((sum, b) => sum + revenueOf(b), 0);
 
     const finishingRows = bookings.filter((b) => {
       const finishDate = b.completed && b.completedAt
@@ -7072,7 +7091,7 @@ function ProfitAndLossSection({ months, bonusRates, staffWages, fixedCosts, book
         : (b.date ? lastWorkingDay(b.date, b.days) : null);
       return finishDate && finishDate.slice(0, 7) === month;
     });
-    const invoicedValue = finishingRows.reduce((sum, b) => sum + (b.zohoInvoiceId ? (b.jobValue || 0) : 0), 0);
+    const invoicedValue = finishingRows.reduce((sum, b) => sum + (b.zohoInvoiceId ? revenueOf(b) : 0), 0);
     const inWorkshopValue = finishingRows.reduce((sum, b) => sum + (!b.zohoInvoiceId && b.arrived ? (b.jobValue || 0) : 0), 0);
     const dueToCompleteValue = finishingRows.reduce((sum, b) => sum + (!b.zohoInvoiceId && !b.arrived ? (b.jobValue || 0) : 0), 0);
     return { bookedValue, invoicedValue, inWorkshopValue, dueToCompleteValue, forecastValue: invoicedValue + inWorkshopValue + dueToCompleteValue };
