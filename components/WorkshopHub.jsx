@@ -1984,6 +1984,8 @@ export default function WorkshopHub() {
         </div>
       </div>
 
+      <TechHoursHost />
+
       {mode === "office" ? (
         <OfficeMode
           parts={parts} jobTypes={jobTypes}
@@ -3126,22 +3128,87 @@ function TrafficLightButton({ on, color, textOn, label, title, onClick }) {
   );
 }
 
+// ---- Technician hours ------------------------------------------------------
+// Every job records which lead technician worked on it and for how long. The
+// trainees work alongside a lead, so hours are only asked for the leads and each
+// team's basic pay is shared over its lead's hours. From LABOUR_SHARE_FROM,
+// Profitability does this per month, so each job's labour figure moves until the
+// month has ended. Change the teams here.
+const TEAMS = { Ernesto: ["Charlie"], Ervin: ["Mili", "Sam"] };
+const TECHNICIANS = Object.keys(TEAMS);
+const inTeam = (lead, name) => [lead, ...TEAMS[lead]].some((t) => t.toLowerCase() === String(name || "").trim().toLowerCase());
+const LABOUR_SHARE_FROM = "2026-12";
+const techHoursTotal = (b) => (b.techHours || []).reduce((sum, t) => sum + (t.hours || 0), 0);
+const techHoursText = (b) => (b.techHours || []).map((t) => `${t.name} ${t.hours}h`).join(", ");
+
+// The pop-up is mounted once (TechHoursHost) and opened from anywhere.
+let openTechHours = null;
+const editTechHours = (booking, updateBooking) => openTechHours?.({ booking, onSave: (techHours) => updateBooking(booking.id, { techHours }) });
+// Runs `proceed` straight away if the hours are already recorded, otherwise asks
+// first. Cancelling the pop-up leaves the job as it was.
+const withTechHours = (booking, proceed) => {
+  if (techHoursTotal(booking) > 0 || !openTechHours) return proceed({});
+  openTechHours({ booking, onSave: (techHours) => proceed({ techHours }) });
+};
+
+function TechHoursModal({ booking, onSave, onClose }) {
+  const [hours, setHours] = useState(() => Object.fromEntries((booking.techHours || []).map((t) => [t.name, String(t.hours)])));
+  const list = TECHNICIANS.map((name) => ({ name, hours: parseFloat(hours[name]) || 0 })).filter((t) => t.hours > 0);
+  const total = list.reduce((sum, t) => sum + t.hours, 0);
+  const save = () => { if (total > 0) { onClose(); onSave(list); } };
+  return (
+    <div className="wb-modal-backdrop" style={{ zIndex: 140, alignItems: "center" }} onClick={(e) => { e.stopPropagation(); onClose(); }}>
+      <div className="wb-modal" style={{ maxWidth: 380, padding: 18 }} onClick={(e) => e.stopPropagation()}>
+        <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 4 }}>Who worked on it, and how long?</div>
+        <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 12 }}>
+          {booking.customerName || "Unnamed"} {booking.reg ? `· ${booking.reg}` : ""}. Enter hours for whoever did this job — Ernesto, Ervin or both. Their trainees are included automatically.
+        </div>
+        {TECHNICIANS.map((name) => (
+          <label key={name} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 8, fontSize: 14 }}>
+            <span>{name} <span style={{ color: "var(--muted)", fontSize: 12 }}>(with {TEAMS[name].join(" and ")})</span></span>
+            <input
+              type="number" step="0.5" min="0" inputMode="decimal" className="wb-input" style={{ width: 110 }} placeholder="hours"
+              value={hours[name] || ""} onChange={(e) => setHours((p) => ({ ...p, [name]: e.target.value }))}
+              onKeyDown={(e) => { if (e.key === "Enter") save(); }}
+            />
+          </label>
+        ))}
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginTop: 14 }}>
+          <span style={{ fontSize: 12, color: "var(--muted)" }}>Total {total}h</span>
+          <span style={{ display: "flex", gap: 8 }}>
+            <button className="wb-btn-ghost" onClick={onClose}>Cancel</button>
+            <button className="wb-btn" disabled={total <= 0} onClick={save}>Save</button>
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TechHoursHost() {
+  const [request, setRequest] = useState(null);
+  useEffect(() => { openTechHours = setRequest; return () => { openTechHours = null; }; }, []);
+  return request ? <TechHoursModal key={request.booking.id} {...request} onClose={() => setRequest(null)} /> : null;
+}
+
 // DONE / COMP behaviour lives here so the calendar buttons and the Jobs tab
 // ticks can never drift apart.
 function toggleWorkshopDone(booking, updateBooking) {
-  const turningOn = !booking.workshopCompleted;
-  updateBooking(booking.id, turningOn ? { workshopCompleted: true, workshopCompletedAt: Date.now() } : { workshopCompleted: false, workshopCompletedAt: null });
-  if (turningOn && booking.phone) window.open(whatsappLink(booking.phone, workshopCompletedMessage(booking)), "_blank");
+  if (booking.workshopCompleted) return updateBooking(booking.id, { workshopCompleted: false, workshopCompletedAt: null });
+  withTechHours(booking, (hoursPatch) => {
+    updateBooking(booking.id, { workshopCompleted: true, workshopCompletedAt: Date.now(), ...hoursPatch });
+    if (booking.phone) window.open(whatsappLink(booking.phone, workshopCompletedMessage(booking)), "_blank");
+  });
 }
 function toggleCollectedComplete(booking, updateBooking, jobTypes) {
-  const turningOn = !booking.completed;
+  if (booking.completed) return updateBooking(booking.id, { completed: false, completedAt: null });
   // Completing straight from "not done" counts as DONE too (stock comes
   // off, it can be invoiced) and sends one joint WhatsApp covering both the
   // "vehicle is ready" and the collection thank-you, instead of two.
-  updateBooking(booking.id, turningOn
-    ? { completed: true, completedAt: Date.now(), followupSent: false, ...(booking.workshopCompleted ? {} : { workshopCompleted: true, workshopCompletedAt: Date.now() }) }
-    : { completed: false, completedAt: null });
-  if (turningOn && booking.phone) window.open(whatsappLink(booking.phone, booking.workshopCompleted ? collectionThankYouMessage(booking, jobTypes) : completedAndCollectedMessage(booking, jobTypes)), "_blank");
+  withTechHours(booking, (hoursPatch) => {
+    updateBooking(booking.id, { completed: true, completedAt: Date.now(), followupSent: false, ...(booking.workshopCompleted ? {} : { workshopCompleted: true, workshopCompletedAt: Date.now() }), ...hoursPatch });
+    if (booking.phone) window.open(whatsappLink(booking.phone, booking.workshopCompleted ? collectionThankYouMessage(booking, jobTypes) : completedAndCollectedMessage(booking, jobTypes)), "_blank");
+  });
 }
 
 function TrafficLightButtons({ booking, updateBooking, showCollected = true, onMarkArrived, jobTypes, onSend }) {
@@ -3175,6 +3242,15 @@ function TrafficLightButtons({ booking, updateBooking, showCollected = true, onM
           title={booking.findingsSentAt ? "Invoice + findings already sent to the customer — click to review or send again" : "Send the customer their invoice and the diagnostic findings (you read and approve it first)"}
           onClick={() => onSend(booking)}
         />
+      )}
+      {booking.workshopCompleted && (
+        <button
+          onClick={(e) => { e.stopPropagation(); editTechHours(booking, updateBooking); }}
+          title={techHoursTotal(booking) > 0 ? techHoursText(booking) : "Add technicians and hours"}
+          style={{ alignSelf: "center", background: "none", border: "1px solid var(--line)", borderRadius: 6, padding: "4px 8px", cursor: "pointer", fontSize: 11, fontFamily: "inherit", whiteSpace: "nowrap", color: techHoursTotal(booking) > 0 ? "var(--muted)" : "var(--red)" }}
+        >
+          {techHoursTotal(booking) > 0 ? `${techHoursTotal(booking)}h` : "Add hours"}
+        </button>
       )}
     </div>
   );
@@ -5213,13 +5289,13 @@ function bookingBonus(booking, jobTypes, bonusRates) {
   if (has(pcj) && has(thermo)) total += BONUS_COMBO_PAIR_RATE - ((pcj.rate || 0) + (thermo.rate || 0));
   return total;
 }
-function bookingProfit(booking, jobTypes, parts, settings, bonusRates) {
+function bookingProfit(booking, jobTypes, parts, settings, bonusRates, labourShare = null) {
   const jt = jobTypes.find((j) => j.id === booking.jobTypeId);
   // A manually-entered parts cost (set from the Profitability tab) always
   // wins over the auto-computed BOM total — for jobs where the recipe on
   // file doesn't match what was actually bought for that particular vehicle.
   const partsCost = booking.partsCostOverride != null ? booking.partsCostOverride : partsCostForBooking(booking, jobTypes, parts);
-  const jobValue = revenueOf(booking), labourCost = booking.labourCost || 0, transportCost = booking.transportCost || 0;
+  const jobValue = revenueOf(booking), labourCost = labourShare ?? (booking.labourCost || 0), transportCost = booking.transportCost || 0;
   const extraCostsTotal = (booking.extraCosts || []).reduce((sum, c) => sum + (c.amount || 0), 0);
   const bonus = bookingBonus(booking, jobTypes, bonusRates);
   const { vat, profit: profitBeforeBonus } = computeProfit({ jobValue, labourCost, transportCost, partsCost, extraCostsTotal, vatRegistered: settings.vatRegistered });
@@ -6279,7 +6355,7 @@ function StaffWagesSection({ months, bonusRates, addBonusRate, updateBonusRate, 
 
 // Completed, priced bookings grouped by the month they finished, with each
 // month's totals — shared by the Profitability tab and the Monthly Totals tab.
-function computeProfitMonths(bookings, jobTypes, parts, settings, bonusRates) {
+function computeProfitMonths(bookings, jobTypes, parts, settings, bonusRates, staffWages = []) {
     const priced = bookings.filter((b) => (b.jobValue || 0) > 0);
     const completed = priced.filter((b) => b.completed);
     const unpricedCount = bookings.length - priced.length;
@@ -6292,10 +6368,22 @@ function computeProfitMonths(bookings, jobTypes, parts, settings, bonusRates) {
       // 2 Oct is October revenue.
       const key = b.completedAt ? new Date(b.completedAt).toISOString().slice(0, 7) : b.date.slice(0, 7);
       byMonth[key] = byMonth[key] || [];
-      byMonth[key].push({ booking: b, ...bookingProfit(b, jobTypes, parts, settings, bonusRates) });
+      byMonth[key].push(b);
     });
     const monthList = Object.keys(byMonth).sort().reverse().map((key) => {
-      const rows = byMonth[key].sort((a, b) => (a.booking.date < b.booking.date ? 1 : -1));
+      const monthJobs = byMonth[key];
+      const shared = key >= LABOUR_SHARE_FROM;
+      const hoursFor = (b, lead) => (b.techHours || []).reduce((sum, t) => sum + (t.name === lead ? t.hours || 0 : 0), 0);
+      const teams = !shared ? [] : TECHNICIANS.map((lead) => {
+        const pool = staffWages.filter((w) => w.month === key && inTeam(lead, w.name)).reduce((sum, w) => sum + (w.basic || 0), 0);
+        const hours = monthJobs.reduce((sum, b) => sum + hoursFor(b, lead), 0);
+        return { lead, pool, hours, rate: hours > 0 ? pool / hours : 0 };
+      });
+      const labourFor = (b) => teams.reduce((sum, t) => sum + t.rate * hoursFor(b, t.lead), 0);
+      const labourShare = shared ? { teams, missing: monthJobs.filter((b) => !(techHoursTotal(b) > 0)).length } : null;
+      const rows = monthJobs
+        .map((b) => ({ booking: b, ...bookingProfit(b, jobTypes, parts, settings, bonusRates, shared ? labourFor(b) : null) }))
+        .sort((a, b) => (a.booking.date < b.booking.date ? 1 : -1));
       const totals = rows.reduce((acc, r) => ({
         jobValue: acc.jobValue + r.jobValue, partsCost: acc.partsCost + r.partsCost,
         labourCost: acc.labourCost + r.labourCost, transportCost: acc.transportCost + r.transportCost,
@@ -6315,7 +6403,7 @@ function computeProfitMonths(bookings, jobTypes, parts, settings, bonusRates) {
         });
       });
       const jobTypeBreakdown = Object.entries(jobTypeCounts).sort((a, b) => b[1] - a[1]);
-      return { key, label, rows, totals, jobTypeBreakdown };
+      return { key, label, rows, totals, jobTypeBreakdown, labourShare };
     });
     return { monthList, unpricedCount, notYetCompleteCount };
 }
@@ -6327,7 +6415,7 @@ function computeProfitMonths(bookings, jobTypes, parts, settings, bonusRates) {
 // net profit = the P&L's own net figure, or its frozen snapshot if that month
 // has been frozen.
 function MonthlyTotalsTab({ bookings, jobTypes, parts, settings, staffWages, bonusRates, fixedCosts, plSnapshots }) {
-  const months = useMemo(() => computeProfitMonths(bookings, jobTypes, parts, settings, bonusRates), [bookings, jobTypes, parts, settings, bonusRates]);
+  const months = useMemo(() => computeProfitMonths(bookings, jobTypes, parts, settings, bonusRates, staffWages), [bookings, jobTypes, parts, settings, bonusRates, staffWages]);
   const rows = useMemo(() => {
     const currentKey = todayISO().slice(0, 7);
     const finishMonth = (b) => (b.completed && b.completedAt ? new Date(b.completedAt).toISOString().slice(0, 7) : lastWorkingDay(b.date, b.days).slice(0, 7));
@@ -6392,7 +6480,7 @@ function MonthlyTotalsTab({ bookings, jobTypes, parts, settings, staffWages, bon
 }
 
 function ProfitabilityTab({ bookings, jobTypes, parts, settings, updateBooking, addBookingExtraCost, removeBookingExtraCost, bonusRates, addBonusRate, updateBonusRate, updateBonusRateJobTypes, removeBonusRate, addBonusAdjustment, removeBonusAdjustment, staffWages, upsertStaffWage, removeStaffWage, onPrintWagesStatement, fixedCosts, addFixedCost, updateFixedCost, removeFixedCost, plSnapshots, freezePLSnapshot, unfreezePLSnapshot }) {
-  const months = useMemo(() => computeProfitMonths(bookings, jobTypes, parts, settings, bonusRates), [bookings, jobTypes, parts, settings, bonusRates]);
+  const months = useMemo(() => computeProfitMonths(bookings, jobTypes, parts, settings, bonusRates, staffWages), [bookings, jobTypes, parts, settings, bonusRates, staffWages]);
 
   // Which month's full breakdown is showing — one at a time behind a row of
   // month buttons, rather than every month's table stacked and expanded at
@@ -6563,6 +6651,18 @@ function ProfitabilityTab({ bookings, jobTypes, parts, settings, updateBooking, 
             <div style={{ fontWeight: 700, fontSize: 16 }}>{activeMonth.label}</div>
             <div style={{ fontSize: 11, color: "var(--muted)" }}>{activeMonth.rows.length} job{activeMonth.rows.length !== 1 ? "s" : ""}</div>
           </div>
+          {activeMonth.labourShare && (
+            <div style={{ fontSize: 12.5, marginBottom: 10, padding: "8px 10px", background: "var(--panel2)", borderRadius: 6 }}>
+              {activeMonth.labourShare.teams.map((t) => (
+                <div key={t.lead}>
+                  {t.lead} + {TEAMS[t.lead].join(" + ")}: basic pay £{t.pool.toFixed(2)} over {t.hours} hours{t.hours > 0 ? <> = <strong>£{t.rate.toFixed(2)} an hour</strong></> : <span style={{ color: "var(--red)" }}> — not shared yet, no hours entered</span>}
+                </div>
+              ))}
+              <div style={{ color: "var(--muted)", marginTop: 4 }}>The rates change as jobs are added until the month ends.</div>
+              {activeMonth.labourShare.missing > 0 && <div style={{ color: "var(--red)", marginTop: 4 }}>{activeMonth.labourShare.missing} job{activeMonth.labourShare.missing !== 1 ? "s" : ""} still need hours — until then the pay is shared over the others only.</div>}
+              {activeMonth.labourShare.teams.every((t) => t.pool === 0) && <div style={{ color: "var(--red)", marginTop: 4 }}>No technician wages are entered for this month yet (see Staff wages above).</div>}
+            </div>
+          )}
           {activeMonth.jobTypeBreakdown.length > 0 && (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))", gap: 6, marginBottom: 12 }}>
               {activeMonth.jobTypeBreakdown.map(([name, count]) => (
@@ -6658,7 +6758,18 @@ function ProfitabilityTab({ bookings, jobTypes, parts, settings, updateBooking, 
                         )}
                       </td>
                       <td className="wh-mono">
-                        {editing ? (
+                        {activeMonth.labourShare ? (
+                          <>
+                            £{r.labourCost.toFixed(2)}
+                            <button
+                              onClick={() => editTechHours(r.booking, updateBooking)}
+                              title="Technicians and hours — click to change"
+                              style={{ display: "block", background: "none", border: "none", padding: 0, cursor: "pointer", fontSize: 10, fontFamily: "inherit", textDecoration: "underline", color: techHoursTotal(r.booking) > 0 ? "var(--muted)" : "var(--red)" }}
+                            >
+                              {techHoursTotal(r.booking) > 0 ? techHoursText(r.booking) : "Add hours"}
+                            </button>
+                          </>
+                        ) : editing ? (
                           <input
                             type="number" step="0.01"
                             defaultValue={r.labourCost.toFixed(2)}
