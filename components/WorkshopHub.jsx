@@ -2462,6 +2462,7 @@ function OfficeMode({
         {tab === "profitability" && (
           <ProfitabilityGate>
             <ProfitabilityTab
+              holidays={holidays} sickness={sickness}
               bookings={bookings} jobTypes={jobTypes} parts={parts} settings={settings} updateBooking={updateBooking}
               addBookingExtraCost={addBookingExtraCost} removeBookingExtraCost={removeBookingExtraCost}
               bonusRates={bonusRates} addBonusRate={addBonusRate} updateBonusRate={updateBonusRate} updateBonusRateJobTypes={updateBonusRateJobTypes} removeBonusRate={removeBonusRate}
@@ -6370,33 +6371,68 @@ function StaffWagesSection({ months, bonusRates, addBonusRate, updateBonusRate, 
 
 // Completed, priced bookings grouped by the month they finished, with each
 // month's totals — shared by the Profitability tab and the Monthly Totals tab.
-// Book hours against real hours for the month, per lead technician's team.
-function ProductivityPanel({ productivity }) {
-  const total = productivity.teams.reduce((acc, t) => ({ book: acc.book + t.book, real: acc.real + t.real }), { book: 0, real: 0 });
-  const line = (label, t, bold) => {
-    const pct = t.real > 0 ? Math.round((t.book / t.real) * 100) : null;
-    return (
-      <tr key={label} style={bold ? { fontWeight: 700 } : undefined}>
-        <td>{label}</td>
-        <td className="wh-mono">{Number(t.book.toFixed(1))}h</td>
-        <td className="wh-mono">{Number(t.real.toFixed(1))}h</td>
-        <td className="wh-mono" style={{ fontWeight: 700, color: pct === null ? "var(--muted)" : pct >= 100 ? "var(--green)" : "var(--red)" }}>{pct === null ? "—" : `${pct}%`}</td>
-      </tr>
-    );
+// The productive hours wanted from each person a week. A full week is 40, so the
+// trainees are held to 50% at most: Charlie and Mili 20h; Sam works 3 days out
+// of 5, so 12h. Change targets here.
+const WEEKLY_TARGET_HOURS = { Ernesto: 40, Ervin: 40, Charlie: 20, Mili: 20, Sam: 12 };
+const WORK_DAYS = { Sam: [4, 5, 6] }; // Thu–Sat; everyone else Mon–Fri
+const ENGLAND_BANK_HOLIDAYS = ["2026-12-25", "2026-12-28", "2027-01-01", "2027-03-26", "2027-03-29", "2027-05-03", "2027-05-31", "2027-08-30", "2027-12-27", "2027-12-28"];
+
+// Target hours for one person in one month, up to today if it's still running,
+// less bank holidays and their recorded holiday and sickness.
+function targetHoursFor(name, monthKey, holidays, sickness) {
+  const [y, m] = monthKey.split("-").map(Number);
+  const workDays = WORK_DAYS[name] || [1, 2, 3, 4, 5];
+  const away = [...(holidays || []), ...(sickness || [])].filter((r) => String(r.name || "").trim().toLowerCase() === name.toLowerCase());
+  const today = todayISO();
+  let days = 0;
+  for (let d = 1; d <= new Date(y, m, 0).getDate(); d++) {
+    const iso = `${monthKey}-${String(d).padStart(2, "0")}`;
+    if (iso > today) break;
+    if (!workDays.includes(new Date(`${iso}T00:00:00Z`).getUTCDay()) || ENGLAND_BANK_HOLIDAYS.includes(iso)) continue;
+    if (away.some((r) => iso >= r.dateFrom && iso <= (r.dateTo || r.dateFrom))) continue;
+    days += 1;
+  }
+  return days * (WEEKLY_TARGET_HOURS[name] / workDays.length);
+}
+
+// Book hours against each team's target hours (and against the real time taken).
+function ProductivityPanel({ productivity, monthKey, holidays, sickness }) {
+  const teams = productivity.teams.map((t) => {
+    const members = [t.lead, ...TEAMS[t.lead]].map((name) => ({ name, target: targetHoursFor(name, monthKey, holidays, sickness) }));
+    return { ...t, members, target: members.reduce((sum, x) => sum + x.target, 0) };
+  });
+  const total = teams.reduce((acc, t) => ({ book: acc.book + t.book, real: acc.real + t.real, target: acc.target + t.target }), { book: 0, real: 0, target: 0 });
+  const hrs = (n) => `${Number(n.toFixed(1))}h`;
+  const pctCell = (top, bottom) => {
+    const pct = bottom > 0 && top > 0 ? Math.round((top / bottom) * 100) : null;
+    return <td className="wh-mono" style={{ fontWeight: 700, color: pct === null ? "var(--muted)" : pct >= 100 ? "var(--green)" : "var(--red)" }}>{pct === null ? "—" : `${pct}%`}</td>;
   };
+  const line = (key, label, t, bold) => (
+    <tr key={key} style={bold ? { fontWeight: 700 } : undefined}>
+      <td>{label}</td>
+      <td className="wh-mono">{hrs(t.target)}</td>
+      <td className="wh-mono">{hrs(t.book)}</td>
+      {pctCell(t.book, t.target)}
+      <td className="wh-mono">{hrs(t.real)}</td>
+      {pctCell(t.book, t.real)}
+    </tr>
+  );
   return (
     <div style={{ marginBottom: 12, padding: "10px 12px", background: "var(--panel2)", borderRadius: 6 }}>
       <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}>Productivity</div>
       <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 8 }}>
-        Book time ÷ real time. Over 100% is quicker than book. Based on {productivity.jobs} job{productivity.jobs !== 1 ? "s" : ""} with both times{productivity.unmeasured > 0 ? `; ${productivity.unmeasured} still to be entered` : ""}.
+        Target = 40h a week for Ernesto and Ervin, 20h (50%) for Charlie and Mili, 12h (50% of 3 days) for Sam, less bank holidays, holiday and sickness{monthKey === todayISO().slice(0, 7) ? ", up to today" : ""}. Based on {productivity.jobs} job{productivity.jobs !== 1 ? "s" : ""} with book and real time{productivity.unmeasured > 0 ? `; ${productivity.unmeasured} still to be entered, so book hours are low until then` : ""}.
       </div>
-      <table className="wb-table">
-        <thead><tr><th>Team</th><th>Book time</th><th>Real time</th><th>Productivity</th></tr></thead>
-        <tbody>
-          {productivity.teams.map((t) => line(`${t.lead} + ${TEAMS[t.lead].join(" + ")}`, t))}
-          {line("Workshop total", total, true)}
-        </tbody>
-      </table>
+      <div style={{ overflowX: "auto" }}>
+        <table className="wb-table">
+          <thead><tr><th>Team</th><th>Target</th><th>Book time</th><th>Productivity</th><th>Real time</th><th>Book vs real</th></tr></thead>
+          <tbody>
+            {teams.map((t) => line(t.lead, <>{t.lead} + {TEAMS[t.lead].join(" + ")}<div style={{ fontSize: 10, color: "var(--muted)" }}>target: {t.members.map((x) => `${x.name} ${hrs(x.target)}`).join(", ")}</div></>, t))}
+            {line("total", "Workshop total", total, true)}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
@@ -6536,7 +6572,7 @@ function MonthlyTotalsTab({ bookings, jobTypes, parts, settings, staffWages, bon
   );
 }
 
-function ProfitabilityTab({ bookings, jobTypes, parts, settings, updateBooking, addBookingExtraCost, removeBookingExtraCost, bonusRates, addBonusRate, updateBonusRate, updateBonusRateJobTypes, removeBonusRate, addBonusAdjustment, removeBonusAdjustment, staffWages, upsertStaffWage, removeStaffWage, onPrintWagesStatement, fixedCosts, addFixedCost, updateFixedCost, removeFixedCost, plSnapshots, freezePLSnapshot, unfreezePLSnapshot }) {
+function ProfitabilityTab({ holidays, sickness, bookings, jobTypes, parts, settings, updateBooking, addBookingExtraCost, removeBookingExtraCost, bonusRates, addBonusRate, updateBonusRate, updateBonusRateJobTypes, removeBonusRate, addBonusAdjustment, removeBonusAdjustment, staffWages, upsertStaffWage, removeStaffWage, onPrintWagesStatement, fixedCosts, addFixedCost, updateFixedCost, removeFixedCost, plSnapshots, freezePLSnapshot, unfreezePLSnapshot }) {
   const months = useMemo(() => computeProfitMonths(bookings, jobTypes, parts, settings, bonusRates, staffWages), [bookings, jobTypes, parts, settings, bonusRates, staffWages]);
 
   // Which month's full breakdown is showing — one at a time behind a row of
@@ -6720,7 +6756,7 @@ function ProfitabilityTab({ bookings, jobTypes, parts, settings, updateBooking, 
               {activeMonth.labourShare.teams.every((t) => t.pool === 0) && <div style={{ color: "var(--red)", marginTop: 4 }}>No technician wages are entered for this month yet (see Staff wages above).</div>}
             </div>
           )}
-          {activeMonth.productivity && <ProductivityPanel productivity={activeMonth.productivity} />}
+          {activeMonth.productivity && <ProductivityPanel productivity={activeMonth.productivity} monthKey={activeMonth.key} holidays={holidays} sickness={sickness} />}
           {activeMonth.jobTypeBreakdown.length > 0 && (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))", gap: 6, marginBottom: 12 }}>
               {activeMonth.jobTypeBreakdown.map(([name, count]) => (
