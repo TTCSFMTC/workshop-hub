@@ -6375,7 +6375,9 @@ function StaffWagesSection({ months, bonusRates, addBonusRate, updateBonusRate, 
 // measured on 56h. For the trainees a full week is 40h and they are held to 50% at most: Charlie and Mili 20h; Sam works 3 days out
 // of 5, so 12h. Change targets here.
 const WEEKLY_TARGET_HOURS = { Ernesto: 56, Ervin: 56, Charlie: 20, Mili: 20, Sam: 12 };
-const WORK_DAYS = { Sam: [4, 5, 6] }; // Thu–Sat; everyone else Mon–Fri
+const WORK_DAYS = { Ernesto: [0, 1, 2, 3, 4, 5, 6], Ervin: [0, 1, 2, 3, 4, 5, 6], Sam: [4, 5, 6] }; // leads 7 days, Sam Thu–Sat, others Mon–Fri
+// Holiday and sickness names are typed by hand: match on first name, either spelling of Mili.
+const staffKey = (name) => String(name || "").trim().toLowerCase().split(/\s+/)[0].replace(/^milli$/, "mili");
 const ENGLAND_BANK_HOLIDAYS = ["2026-12-25", "2026-12-28", "2027-01-01", "2027-03-26", "2027-03-29", "2027-05-03", "2027-05-31", "2027-08-30", "2027-12-27", "2027-12-28"];
 
 // Target hours for one person in one month, up to today if it's still running,
@@ -6383,7 +6385,7 @@ const ENGLAND_BANK_HOLIDAYS = ["2026-12-25", "2026-12-28", "2027-01-01", "2027-0
 function targetHoursFor(name, monthKey, holidays, sickness) {
   const [y, m] = monthKey.split("-").map(Number);
   const workDays = WORK_DAYS[name] || [1, 2, 3, 4, 5];
-  const away = [...(holidays || []), ...(sickness || [])].filter((r) => String(r.name || "").trim().toLowerCase() === name.toLowerCase());
+  const away = [...(holidays || []), ...(sickness || [])].filter((r) => staffKey(r.name) === staffKey(name));
   const today = todayISO();
   let days = 0;
   for (let d = 1; d <= new Date(y, m, 0).getDate(); d++) {
