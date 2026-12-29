@@ -6371,10 +6371,10 @@ function StaffWagesSection({ months, bonusRates, addBonusRate, updateBonusRate, 
 
 // Completed, priced bookings grouped by the month they finished, with each
 // month's totals — shared by the Profitability tab and the Monthly Totals tab.
-// The productive hours wanted from each person a week. A full week is 40, so the
-// trainees are held to 50% at most: Charlie and Mili 20h; Sam works 3 days out
+// The productive hours wanted from each person a week. Ernesto and Ervin are
+// measured on 56h. For the trainees a full week is 40h and they are held to 50% at most: Charlie and Mili 20h; Sam works 3 days out
 // of 5, so 12h. Change targets here.
-const WEEKLY_TARGET_HOURS = { Ernesto: 40, Ervin: 40, Charlie: 20, Mili: 20, Sam: 12 };
+const WEEKLY_TARGET_HOURS = { Ernesto: 56, Ervin: 56, Charlie: 20, Mili: 20, Sam: 12 };
 const WORK_DAYS = { Sam: [4, 5, 6] }; // Thu–Sat; everyone else Mon–Fri
 const ENGLAND_BANK_HOLIDAYS = ["2026-12-25", "2026-12-28", "2027-01-01", "2027-03-26", "2027-03-29", "2027-05-03", "2027-05-31", "2027-08-30", "2027-12-27", "2027-12-28"];
 
@@ -6422,7 +6422,7 @@ function ProductivityPanel({ productivity, monthKey, holidays, sickness }) {
     <div style={{ marginBottom: 12, padding: "10px 12px", background: "var(--panel2)", borderRadius: 6 }}>
       <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}>Productivity</div>
       <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 8 }}>
-        Target = 40h a week for Ernesto and Ervin, 20h (50%) for Charlie and Mili, 12h (50% of 3 days) for Sam, less bank holidays, holiday and sickness{monthKey === todayISO().slice(0, 7) ? ", up to today" : ""}. Based on {productivity.jobs} job{productivity.jobs !== 1 ? "s" : ""} with book and real time{productivity.unmeasured > 0 ? `; ${productivity.unmeasured} still to be entered, so book hours are low until then` : ""}.
+        Target = 56h a week for Ernesto and Ervin, 20h (50%) for Charlie and Mili, 12h (50% of 3 days) for Sam, less bank holidays, holiday and sickness{monthKey === todayISO().slice(0, 7) ? ", up to today" : ""}. Based on {productivity.jobs} job{productivity.jobs !== 1 ? "s" : ""} with book and real time{productivity.unmeasured > 0 ? `; ${productivity.unmeasured} still to be entered, so book hours are low until then` : ""}.
       </div>
       <div style={{ overflowX: "auto" }}>
         <table className="wb-table">
