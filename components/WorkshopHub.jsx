@@ -1717,7 +1717,7 @@ export default function WorkshopHub() {
   // Callers always pass the row's existing id when editing (so this is a
   // true update, not a duplicate) and a freshly generated one only when
   // adding a new person for a month — see StaffWagesSection.
-  const staffWagesAuto = useMemo(() => staffWages.map((w) => (basicFromRule(w.name, w.month) != null ? { ...w, basic: basicFromRule(w.name, w.month) } : w)), [staffWages]);
+  const staffWagesAuto = useMemo(() => staffWages.map(withPayRule), [staffWages]);
 
   const upsertStaffWageFn = (wage) => withSaveState(async () => {
     setStaffWages((prev) => (prev.some((w) => w.id === wage.id) ? prev.map((w) => (w.id === wage.id ? wage : w)) : [...prev, wage]));
@@ -2804,7 +2804,7 @@ function WagesStatementPrintout({ month, bookings, bonusRates, staffWages, jobTy
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11, marginBottom: 20 }}>
           <thead>
             <tr>
-              {["Name", "Basic £", "Weekend full days", "Weekend half days", "Bonus share", "Total £"].map((h) => (
+              {["Name", month >= PAY_COST_FROM ? "Take-home £" : "Basic £", "Weekend full days", "Weekend half days", "Bonus share", "Total £"].map((h) => (
                 <th key={h} style={{ textAlign: "left", borderBottom: "2px solid #000", padding: "5px 8px", fontSize: 9, textTransform: "uppercase", letterSpacing: "0.04em" }}>{h}</th>
               ))}
             </tr>
@@ -5413,7 +5413,7 @@ function computeStaffWagesForMonth(month, staffWages, bonusRates, bookings) {
   const totalOutlay = monthRows.reduce((sum, w) => sum + rowTotal(w), 0);
   // P&L, Monthly Totals and every profit figure count basic pay only. Weekend
   // days and the team bonus are shown alongside but never deducted.
-  const basicTotal = monthRows.reduce((sum, w) => sum + (w.basic || 0), 0);
+  const basicTotal = monthRows.reduce((sum, w) => sum + wageCost(w), 0);
   const weekendPay = (w) => (w.weekendFullDays || 0) * WEEKEND_FULL_DAY_RATE + (w.weekendHalfDays || 0) * WEEKEND_HALF_DAY_RATE;
   const weekendTotal = monthRows.reduce((sum, w) => sum + weekendPay(w), 0);
   const extrasRows = monthRows
@@ -5888,11 +5888,13 @@ function AdSpendAnalysis({ bookings, jobTypes, parts, bonusRates, staffWages, se
     // the team bonus are not counted; the bonus is shown on the day the car is invoiced.
     // Sam is paid £75 a day and only works Thursday, Friday and Saturday, so he's
     // charged on those days instead of being spread over the month.
-    const SAM_DAY_RATE = STAFF_PAY_RULES.sam.perDay;
+    const samRow = (staffWages || []).find((w) => w.month === monthKey && /^sam$/i.test(String(w.name || "").trim()));
+    const samDays = daysInMonthOn(monthKey, STAFF_PAY_RULES.sam.weekdays).length || 1;
+    const SAM_DAY_RATE = samRow?.pay ? samRow.pay.cost / samDays : STAFF_PAY_RULES.sam.perDay;
     const wageRows = (staffWages || []).filter((w) => w.month === monthKey && !/^sam$/i.test(String(w.name || "").trim()));
     const hasSam = (staffWages || []).some((w) => w.month === monthKey && /^sam$/i.test(String(w.name || "").trim()));
     const samDay = (iso) => hasSam && STAFF_PAY_RULES.sam.weekdays.includes(new Date(`${iso}T00:00:00`).getDay());
-    const monthWages = wageRows.reduce((s, w) => s + (w.basic || 0), 0);
+    const monthWages = wageRows.reduce((s, w) => s + wageCost(w), 0);
     const isWeekday = (iso) => { const dow = new Date(`${iso}T00:00:00`).getDay(); return dow !== 0 && dow !== 6; };
     const weekdays = Array.from({ length: dim }, (_, i) => `${monthKey}-${pad2(i + 1)}`).filter(isWeekday).length || 1;
     const bonusBy = {};
@@ -6076,38 +6078,71 @@ function BookingActivityCalendar({ bookings }) {
   );
 }
 
-// Pay rules: people whose monthly basic is worked out automatically rather
-// than typed in. `from` = first month the rule applies (earlier months keep
-// whatever was entered then).
-// Ernesto & Ervin: £36,000 a year, which nets out at £2,250 a month.
-// Mili: £28,000 a year, which takes home £1,800 a month. Charlie: £18,500 a year, about £1,350 a month take-home (approximate).
+// Pay rules: people whose pay is worked out automatically from a salary or a
+// day rate rather than typed in. `from` = first month the rule applies (earlier
+// months keep whatever was entered then). Weekend days and bonus are on top.
+// Ernesto & Ervin £36,000 a year, Mili £28,000, Charlie £18,500.
 // Sam: £75 a day, Thu/Fri/Sat only, so his month is however many Thursdays,
 // Fridays and Saturdays it contains (holidays are still paid).
 const STAFF_PAY_RULES = {
-  ernesto: { monthly: 2250, annual: 36000, from: "2026-12" },
-  ervin: { monthly: 2250, annual: 36000, from: "2026-12" },
-  charlie: { monthly: 1350, annual: 18500, from: "2026-12" },
-  mili: { monthly: 1800, annual: 28000 },
+  ernesto: { annual: 36000, from: "2026-12" },
+  ervin: { annual: 36000, from: "2026-12" },
+  charlie: { annual: 18500, from: "2026-12" },
+  mili: { annual: 28000, earlierNet: 1800 },
   sam: { perDay: 75, weekdays: [4, 5, 6] },
 };
+// From this month a person's pay is split into gross, take-home and employer
+// contributions, and every profit figure counts gross + employer NI + pension.
+const PAY_COST_FROM = "2026-12";
+const pence = (n) => Math.round(n * 100) / 100;
+const payRuleFor = (name) => STAFF_PAY_RULES[String(name || "").trim().toLowerCase()];
+function daysInMonthOn(month, weekdays) {
+  const [y, m] = month.split("-").map(Number);
+  const dates = [];
+  for (let d = 1; d <= new Date(y, m, 0).getDate(); d++) {
+    if (weekdays.includes(new Date(y, m - 1, d).getDay())) dates.push(`${month}-${String(d).padStart(2, "0")}`);
+  }
+  return dates;
+}
+const grossFromRule = (rule, month) => (rule.annual ? rule.annual / 12 : daysInMonthOn(month, rule.weekdays).length * rule.perDay);
+// Estimate for England, tax code 1257L, no student loan, minimum workplace
+// pension (employee 4% after tax relief, employer 3% of qualifying earnings),
+// employer NI 15% over £5,000. No Employment Allowance or under-21 relief.
+function payBreakdown(gross) {
+  const annual = gross * 12;
+  const taxable = Math.max(0, annual - 12570);
+  const tax = Math.min(taxable, 37700) * 0.2 + Math.max(0, taxable - 37700) * 0.4;
+  const ni = Math.max(0, Math.min(annual, 50270) - 12570) * 0.08 + Math.max(0, annual - 50270) * 0.02;
+  const qualifying = Math.max(0, Math.min(annual, 50270) - 6240);
+  const employerNi = pence(Math.max(0, annual - 5000) * 0.15 / 12);
+  const employerPension = pence(qualifying * 0.03 / 12);
+  return {
+    gross: pence(gross), net: pence((annual - tax - ni - qualifying * 0.04) / 12),
+    employerNi, employerPension, cost: pence(gross + employerNi + employerPension),
+  };
+}
+// `basic` on a wages row is what the person takes home.
 function basicFromRule(name, month) {
-  const rule = STAFF_PAY_RULES[String(name || "").trim().toLowerCase()];
+  const rule = payRuleFor(name);
   if (!rule) return null;
   if (rule.from && month < rule.from) return null;
-  if (rule.monthly) return rule.monthly;
-  if (rule.annual) return Math.round((rule.annual / 12) * 100) / 100;
-  const [y, m] = month.split("-").map(Number);
-  const daysInMonth = new Date(y, m, 0).getDate();
-  let n = 0;
-  for (let d = 1; d <= daysInMonth; d++) if (rule.weekdays.includes(new Date(y, m - 1, d).getDay())) n++;
-  return n * rule.perDay;
+  if (month >= PAY_COST_FROM) return payBreakdown(grossFromRule(rule, month)).net;
+  return rule.earlierNet ?? pence(grossFromRule(rule, month));
 }
-// What the wages tab shows next to a rule-based basic (null = typed in by hand).
+function withPayRule(w) {
+  const basic = basicFromRule(w.name, w.month);
+  if (basic == null) return w;
+  const pay = w.month >= PAY_COST_FROM ? payBreakdown(grossFromRule(payRuleFor(w.name), w.month)) : null;
+  return { ...w, basic, pay };
+}
+// What a person's basic pay costs the business in a month.
+const wageCost = (w) => w.pay?.cost ?? w.basic ?? 0;
+// What the wages tab shows next to a rule-based wage (null = typed in by hand).
 const payRuleNote = (name, month) => {
-  const rule = STAFF_PAY_RULES[String(name || "").trim().toLowerCase()];
+  const rule = payRuleFor(name);
   if (!rule || basicFromRule(name, month) == null) return null;
-  if (rule.perDay) return `${Math.round(basicFromRule(name, month) / rule.perDay)} days × £${rule.perDay}`;
-  return rule.monthly ? `£${rule.annual.toLocaleString("en-GB")} a year, nets £${rule.monthly.toLocaleString("en-GB")}/mo` : `£${rule.annual.toLocaleString("en-GB")} a year ÷ 12`;
+  if (rule.perDay) return `${daysInMonthOn(month, rule.weekdays).length} days × £${rule.perDay}`;
+  return `£${rule.annual.toLocaleString("en-GB")} a year`;
 };
 
 // Staff wages & efficiency — basic + weekend days, per person per month,
@@ -6160,9 +6195,13 @@ function StaffWagesSection({ months, bonusRates, addBonusRate, updateBonusRate, 
   const rowTotal = (w) => (w.basic || 0) + (w.weekendFullDays || 0) * WEEKEND_FULL_DAY_RATE + (w.weekendHalfDays || 0) * WEEKEND_HALF_DAY_RATE + bonusShareFor(w, bonusPerPerson);
 
   const totalOutlay = monthRows.reduce((sum, w) => sum + rowTotal(w), 0);
+  const sumPay = (field) => monthRows.reduce((sum, w) => sum + (w.pay?.[field] || 0), 0);
+  const totalCost = monthRows.reduce((sum, w) => sum + wageCost(w), 0);
+  const costWithExtras = totalCost + totalOutlay - monthRows.reduce((sum, w) => sum + (w.basic || 0), 0);
+  const money = (n) => (n == null ? "—" : `£${n.toFixed(2)}`);
   const monthTotals = months.monthList.find((m) => m.key === month)?.totals;
   const grossMinusParts = monthTotals ? monthTotals.jobValue - monthTotals.vat - monthTotals.partsCost : 0;
-  const pct = grossMinusParts > 0 ? (totalOutlay / grossMinusParts) * 100 : null;
+  const pct = grossMinusParts > 0 ? (costWithExtras / grossMinusParts) * 100 : null;
 
   const addPerson = () => {
     const name = prompt("Name:");
@@ -6196,23 +6235,28 @@ function StaffWagesSection({ months, bonusRates, addBonusRate, updateBonusRate, 
           <table className="wb-table">
             <thead>
               <tr>
-                <th>Name</th><th>Basic £</th><th>Weekend full days</th><th>Weekend half days</th><th>Bonus share</th>
-                <th>Total £</th><th></th>
+                <th>Name</th><th>Gross £</th><th>Take-home £</th><th>Employer NI</th><th>Employer pension</th><th>Cost to business</th>
+                <th>Weekend full days</th><th>Weekend half days</th><th>Bonus share</th><th>Paid to them £</th><th></th>
               </tr>
             </thead>
             <tbody>
               {monthRows.map((w) => (
                 <tr key={w.id}>
                   <td style={{ fontWeight: 600 }}>{w.name}</td>
+                  <td className="wh-mono">
+                    {money(w.pay?.gross)}
+                    {payRuleNote(w.name, w.month) && <div style={{ fontSize: 10, color: "var(--muted)" }}>{payRuleNote(w.name, w.month)}</div>}
+                  </td>
                   <td>
                     {payRuleNote(w.name, w.month) ? (
-                      <span className="wh-mono" title="Worked out automatically from their pay rule — not typed in">
-                        £{(w.basic || 0).toFixed(2)} <span style={{ fontSize: 10, color: "var(--muted)" }}>({payRuleNote(w.name, w.month)})</span>
-                      </span>
+                      <span className="wh-mono" title="Worked out automatically from their pay rule — not typed in">{money(w.basic || 0)}</span>
                     ) : (
                       <input type="number" className="wb-input" style={{ width: 80 }} value={w.basic} onChange={(e) => patch(w, { basic: parseFloat(e.target.value) || 0 })} />
                     )}
                   </td>
+                  <td className="wh-mono">{money(w.pay?.employerNi)}</td>
+                  <td className="wh-mono">{money(w.pay?.employerPension)}</td>
+                  <td className="wh-mono" style={{ fontWeight: 700 }}>{money(wageCost(w))}</td>
                   <td><input type="number" className="wb-input" style={{ width: 60 }} value={w.weekendFullDays} onChange={(e) => patch(w, { weekendFullDays: parseFloat(e.target.value) || 0 })} /></td>
                   <td><input type="number" className="wb-input" style={{ width: 60 }} value={w.weekendHalfDays} onChange={(e) => patch(w, { weekendHalfDays: parseFloat(e.target.value) || 0 })} /></td>
                   <td className="wh-mono" style={{ color: "var(--green)" }}>£{bonusShareFor(w, bonusPerPerson).toFixed(2)}</td>
@@ -6221,26 +6265,37 @@ function StaffWagesSection({ months, bonusRates, addBonusRate, updateBonusRate, 
                 </tr>
               ))}
               {monthRows.length === 0 && (
-                <tr><td colSpan={7} style={{ textAlign: "center", color: "var(--muted)", padding: 20 }}>Nobody added for this month yet.</td></tr>
+                <tr><td colSpan={11} style={{ textAlign: "center", color: "var(--muted)", padding: 20 }}>Nobody added for this month yet.</td></tr>
               )}
             </tbody>
             {monthRows.length > 0 && (
               <tfoot>
                 <tr style={{ fontWeight: 700 }}>
-                  <td colSpan={4}>Total wage outlay</td>
-                  <td colSpan={2} className="wh-mono">£{totalOutlay.toFixed(2)}</td>
+                  <td>Total</td>
+                  <td className="wh-mono">{month >= PAY_COST_FROM ? money(sumPay("gross")) : "—"}</td>
+                  <td className="wh-mono">{money(monthRows.reduce((sum, w) => sum + (w.basic || 0), 0))}</td>
+                  <td className="wh-mono">{month >= PAY_COST_FROM ? money(sumPay("employerNi")) : "—"}</td>
+                  <td className="wh-mono">{month >= PAY_COST_FROM ? money(sumPay("employerPension")) : "—"}</td>
+                  <td className="wh-mono">{money(totalCost)}</td>
+                  <td colSpan={3}></td>
+                  <td className="wh-mono">{money(totalOutlay)}</td>
                   <td></td>
                 </tr>
               </tfoot>
             )}
           </table>
         </div>
+        {month >= PAY_COST_FROM && (
+          <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 8 }}>
+            Take-home and employer figures are estimates (tax code 1257L, no student loan, minimum pension, no Employment Allowance or under-21 relief) — check them against payslips.
+          </div>
+        )}
         <button className="wb-btn-ghost" style={{ marginTop: 10 }} onClick={addPerson}><Plus size={13} /> Add person</button>
 
         <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px solid var(--line)" }}>
           {monthTotals ? (
             <div className="wh-mono" style={{ fontSize: 13, color: pct !== null && pct > 100 ? "var(--red)" : "var(--green)" }}>
-              £{totalOutlay.toFixed(2)} wages is {pct !== null ? `${pct.toFixed(1)}%` : "—"} of £{grossMinusParts.toFixed(2)} gross profit (job value minus VAT minus parts) for this month.
+              £{costWithExtras.toFixed(2)} wage cost (including weekends and bonus) is {pct !== null ? `${pct.toFixed(1)}%` : "—"} of £{grossMinusParts.toFixed(2)} gross profit (job value minus VAT minus parts) for this month.
             </div>
           ) : (
             <div style={{ fontSize: 12, color: "var(--muted)" }}>No completed, priced jobs for this month yet, so there's no gross profit to compare wages against.</div>
@@ -6459,7 +6514,7 @@ function computeProfitMonths(bookings, jobTypes, parts, settings, bonusRates, st
       const shared = key >= LABOUR_SHARE_FROM;
       const hoursFor = (b, lead) => (b.techHours || []).reduce((sum, t) => sum + (t.name === lead ? t.hours || 0 : 0), 0);
       const teams = !shared ? [] : TECHNICIANS.map((lead) => {
-        const pool = staffWages.filter((w) => w.month === key && inTeam(lead, w.name)).reduce((sum, w) => sum + (w.basic || 0), 0);
+        const pool = staffWages.filter((w) => w.month === key && inTeam(lead, w.name)).reduce((sum, w) => sum + wageCost(w), 0);
         const hours = monthJobs.reduce((sum, b) => sum + hoursFor(b, lead), 0);
         return { lead, pool, hours, rate: hours > 0 ? pool / hours : 0 };
       });
@@ -7276,7 +7331,7 @@ function ProfitAndLossSection({ months, bonusRates, staffWages, fixedCosts, book
       revenue: totals.jobValue, vat: totals.vat, partsCost: totals.partsCost, grossProfit,
       transportCost: totals.transportCost, extraCostsTotal: totals.extraCostsTotal,
       staffWagesTotal: wages.basicTotal,
-      staffWagesRows: wages.monthRows.map((w) => ({ name: w.name, total: w.basic || 0 })),
+      staffWagesRows: wages.monthRows.map((w) => ({ name: w.name, total: wageCost(w) })),
       extrasRows: wages.extrasRows, extrasTotal: wages.extrasTotal, weekendTotal: wages.weekendTotal,
       bonusPotTotal: wages.totalBonusPot,
       fixedCostsTotal, fixedCostsRows: fixedCosts.map((f) => ({ name: f.name, amount: f.amount })),
@@ -7378,7 +7433,7 @@ function ProfitAndLossSection({ months, bonusRates, staffWages, fixedCosts, book
       {line("Gross profit", shown.grossProfit, { bold: true, rule: true })}
       {line("Transport cost", shown.transportCost, { negative: true })}
       {line("Extra costs", shown.extraCostsTotal, { negative: true })}
-      {line("Staff wages (basic)", shown.staffWagesTotal, { negative: true })}
+      {line(month >= PAY_COST_FROM ? "Staff wages (gross + employer NI & pension)" : "Staff wages (basic)", shown.staffWagesTotal, { negative: true })}
       {line("Fixed costs", shown.fixedCostsTotal, { negative: true })}
       {line("Net profit", shown.netProfit, { bold: true, rule: true, color: shown.netProfit >= 0 ? "var(--green)" : "var(--red)" })}
 
@@ -7402,7 +7457,7 @@ function ProfitAndLossSection({ months, bonusRates, staffWages, fixedCosts, book
       {showDetail && (
         <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--line)", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 20 }}>
           <div>
-            <div style={{ fontSize: 11, color: "var(--muted)", textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 6 }}>Basic wages</div>
+            <div style={{ fontSize: 11, color: "var(--muted)", textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 6 }}>{month >= PAY_COST_FROM ? "Cost of each person" : "Basic wages"}</div>
             {shown.staffWagesRows.length === 0 && <div style={{ fontSize: 12, color: "var(--muted)" }}>Nobody on this month's list.</div>}
             {shown.staffWagesRows.map((w, i) => (
               <div key={i} style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5, padding: "3px 0" }}>
