@@ -5422,6 +5422,64 @@ function computeStaffWagesForMonth(month, staffWages, bonusRates, bookings) {
   return { monthRows, bonusCounts, totalBonusPot, bonusPerPerson, totalOutlay, rowTotal, basicTotal, weekendTotal, extrasTotal: weekendTotal + totalBonusPot, extrasRows };
 }
 
+// From this month the Profit & Loss takes its costs from Zoho Books.
+const ZOHO_FROM = "2026-12";
+const ZOHO_PARTS_ACCOUNTS = ["Purchases", "Stock", "Cost of Goods Sold"];
+// Wages are worked out from the Hub's own pay rules instead of Zoho's payments.
+const ZOHO_WAGE_ACCOUNTS = ["Salaries and Employee Wages"];
+// A fixed-cost estimate is dropped once Zoho has a real figure for that month.
+const FIXED_COVERED_BY_ZOHO = {
+  rent: "Rent Expense", advertising: "Advertising And Marketing", mobiles: "Telephone Expense",
+  broadband: "IT and Internet Expenses", ai: "IT and Internet Expenses", subscriptions: "IT and Internet Expenses",
+};
+
+// One month's P&L figures. `zoho` is that month's answer from /api/office/zoho-costs.
+function plFigures({ month, totals, wages, fixedCosts, zoho }) {
+  const accounts = month >= ZOHO_FROM && zoho?.connected ? zoho.accounts : null;
+  const sum = (rows, field) => rows.reduce((t, r) => t + (r[field] || 0), 0);
+  const partsCost = accounts ? sum(accounts.filter((a) => ZOHO_PARTS_ACCOUNTS.includes(a.name)), "total") : totals.partsCost;
+  const zohoLines = accounts
+    ? accounts.filter((a) => a.total !== 0 && !ZOHO_PARTS_ACCOUNTS.includes(a.name) && !ZOHO_WAGE_ACCOUNTS.includes(a.name)).sort((a, b) => b.total - a.total)
+    : [];
+  const inZoho = new Set((accounts || []).filter((a) => a.total > 0).map((a) => a.name));
+  const fixed = accounts ? fixedCosts.filter((f) => !inZoho.has(FIXED_COVERED_BY_ZOHO[String(f.name).trim().toLowerCase()])) : fixedCosts;
+  const fixedCostsTotal = sum(fixed, "amount");
+  const transportCost = accounts ? 0 : totals.transportCost;
+  const extraCostsTotal = accounts ? 0 : totals.extraCostsTotal;
+  const grossProfit = totals.jobValue - totals.vat - partsCost;
+  const netProfit = grossProfit - transportCost - extraCostsTotal - sum(zohoLines, "total") - wages.basicTotal - fixedCostsTotal;
+  return {
+    fromZoho: !!accounts, zohoLines, zohoSales: accounts ? zoho.sales : null, zohoReadAt: accounts ? zoho.fetchedAt : null,
+    revenue: totals.jobValue, vat: totals.vat, partsCost, grossProfit, transportCost, extraCostsTotal,
+    fixedCostsTotal, fixedCostsRows: fixed.map((f) => ({ name: f.name, amount: f.amount })), netProfit,
+  };
+}
+
+// Zoho costs for each month asked for, re-read every 10 minutes while on screen.
+function useZohoCosts(monthKeys) {
+  const [byMonth, setByMonth] = useState({});
+  const wanted = monthKeys.filter((k) => k >= ZOHO_FROM).join(",");
+  useEffect(() => {
+    if (!wanted) return undefined;
+    let live = true;
+    const load = () => wanted.split(",").forEach(async (key) => {
+      let body;
+      try {
+        const res = await fetch(`/api/office/zoho-costs?month=${key}`);
+        body = await res.json();
+        if (!res.ok) body = { error: body.error || "Couldn't read costs from Zoho" };
+      } catch {
+        body = { error: "Couldn't reach Zoho" };
+      }
+      if (live) setByMonth((prev) => ({ ...prev, [key]: body }));
+    });
+    load();
+    const timer = setInterval(load, 10 * 60 * 1000);
+    return () => { live = false; clearInterval(timer); };
+  }, [wanted]);
+  return byMonth;
+}
+
 function jobTypeCompletionCounts(bookings, jobTypes) {
   const counts = {};
   bookings.filter((b) => b.completed && (b.jobValue || 0) > 0).forEach((b) => {
@@ -6566,6 +6624,11 @@ function computeProfitMonths(bookings, jobTypes, parts, settings, bonusRates, st
 // has been frozen.
 function MonthlyTotalsTab({ bookings, jobTypes, parts, settings, staffWages, bonusRates, fixedCosts, plSnapshots }) {
   const months = useMemo(() => computeProfitMonths(bookings, jobTypes, parts, settings, bonusRates, staffWages), [bookings, jobTypes, parts, settings, bonusRates, staffWages]);
+  const zohoMonths = useMemo(() => {
+    const current = todayISO().slice(0, 7);
+    return [...new Set([current, ...months.monthList.map((m) => m.key)])].filter((k) => k <= current).sort().reverse().slice(0, 12);
+  }, [months]);
+  const zoho = useZohoCosts(zohoMonths);
   const rows = useMemo(() => {
     const currentKey = todayISO().slice(0, 7);
     const finishMonth = (b) => (b.completed && b.completedAt ? new Date(b.completedAt).toISOString().slice(0, 7) : lastWorkingDay(b.date, b.days).slice(0, 7));
@@ -6577,17 +6640,16 @@ function MonthlyTotalsTab({ bookings, jobTypes, parts, settings, staffWages, bon
       if (b.zohoInvoiceId) { const fk = finishMonth(b); invoiced[fk] = (invoiced[fk] || 0) + revenueOf(b); }
     });
     const keys = new Set([...Object.keys(booked), ...Object.keys(invoiced), ...months.monthList.map((m) => m.key)]);
-    const fixedCostsTotal = fixedCosts.reduce((sum, f) => sum + (f.amount || 0), 0);
     return [...keys].filter((k) => k <= currentKey).sort().reverse().slice(0, 12).map((key) => {
       const totals = months.monthList.find((m) => m.key === key)?.totals || { jobValue: 0, vat: 0, partsCost: 0, transportCost: 0, extraCostsTotal: 0 };
       const frozen = plSnapshots.find((x) => x.month === key);
       const wages = computeStaffWagesForMonth(key, staffWages, bonusRates, bookings);
-      const net = frozen ? frozen.snapshot.netProfit
-        : totals.jobValue - totals.vat - totals.partsCost - totals.transportCost - totals.extraCostsTotal - wages.basicTotal - fixedCostsTotal;
+      const figures = plFigures({ month: key, totals, wages, fixedCosts, zoho: zoho[key] });
+      const net = frozen ? frozen.snapshot.netProfit : figures.netProfit;
       const label = new Date(`${key}-01T00:00:00`).toLocaleDateString("en-GB", { month: "short", year: "numeric" });
-      return { key, label, isCurrent: key === currentKey, booked: booked[key] || 0, invoiced: invoiced[key] || 0, net, extras: wages.extrasTotal, frozen: !!frozen, noWages: wages.monthRows.length === 0 && !frozen };
+      return { key, label, isCurrent: key === currentKey, booked: booked[key] || 0, invoiced: invoiced[key] || 0, net, extras: wages.extrasTotal, frozen: !!frozen, noWages: wages.monthRows.length === 0 && !frozen, noZoho: key >= ZOHO_FROM && !frozen && !figures.fromZoho };
     });
-  }, [months, bookings, staffWages, bonusRates, fixedCosts, plSnapshots]);
+  }, [months, bookings, staffWages, bonusRates, fixedCosts, plSnapshots, zoho]);
 
   if (rows.length === 0) return null;
   const money = (n) => `£${Math.round(n).toLocaleString("en-GB")}`;
@@ -6597,7 +6659,7 @@ function MonthlyTotalsTab({ bookings, jobTypes, parts, settings, staffWages, bon
         <TrendingUp size={16} color="var(--amber)" /> Month by month — booked, invoiced, made
       </div>
       <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 12 }}>
-        Booked in = jobs dropped off that month. Invoiced = jobs finished that month with a Zoho invoice raised. Net profit = the month's P&amp;L figure after VAT, parts, basic wages and fixed costs. Staff bonus and weekend days are not taken off.
+        Booked in = jobs dropped off that month. Invoiced = jobs finished that month with a Zoho invoice raised. Net profit = the month's P&amp;L figure after VAT, parts, wages and running costs (from Zoho from December 2026). Staff bonus and weekend days are not taken off.
       </div>
       <div style={{ overflowX: "auto" }}>
         <table className="wb-table">
@@ -6613,6 +6675,7 @@ function MonthlyTotalsTab({ bookings, jobTypes, parts, settings, staffWages, bon
                   <td className="wh-mono" style={{ color: "var(--muted)" }}>{pct === null ? "—" : `${pct}% (${r.invoiced - r.booked >= 0 ? "+" : "−"}${money(Math.abs(r.invoiced - r.booked))})`}</td>
                   <td className="wh-mono" style={{ fontWeight: 700, color: r.net >= 0 ? "var(--green)" : "var(--red)" }}>
                     {r.net < 0 ? "−" : ""}{money(Math.abs(r.net))}
+                    {r.noZoho && <span title="Zoho costs not read yet — this uses Workshop Hub estimates" style={{ marginLeft: 6, color: "var(--amber2)" }}>(estimate)</span>}
                     {r.noWages && <span title="No staff wages entered for this month, so net profit is overstated" style={{ marginLeft: 6, color: "var(--amber2)" }}>⚠</span>}
                   </td>
                   <td className="wh-mono" style={{ color: "var(--muted)" }}>{money(r.extras)}</td>
@@ -7313,31 +7376,21 @@ function ProfitAndLossSection({ months, bonusRates, staffWages, fixedCosts, book
   const monthLabel = new Date(`${month}-01T00:00:00`).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
   const snapshot = plSnapshots.find((s) => s.month === month);
 
+  const zoho = useZohoCosts([month])[month];
   const live = useMemo(() => {
     const totals = months.monthList.find((m) => m.key === month)?.totals
       || { jobValue: 0, vat: 0, partsCost: 0, transportCost: 0, extraCostsTotal: 0 };
     const wages = computeStaffWagesForMonth(month, staffWages, bonusRates, bookings);
-    const fixedCostsTotal = fixedCosts.reduce((sum, f) => sum + (f.amount || 0), 0);
-    // Gross profit here is deliberately the exact same "quoted − VAT − parts"
-    // figure used everywhere else on this tab — not a second definition.
-    // The per-booking "Labour £" box doesn't get deducted again down here:
-    // that figure is really just Ernesto/Ervin's time, and their actual pay
-    // is already the Staff wages line below — subtracting both would be
-    // counting the same wages twice, once estimated per job and once for
-    // real at the end of the month.
-    const grossProfit = totals.jobValue - totals.vat - totals.partsCost;
-    const netProfit = grossProfit - totals.transportCost - totals.extraCostsTotal - wages.basicTotal - fixedCostsTotal;
+    // The per-booking "Labour £" box isn't deducted again here: that is the
+    // technicians' time, already covered by the Staff wages line.
     return {
-      revenue: totals.jobValue, vat: totals.vat, partsCost: totals.partsCost, grossProfit,
-      transportCost: totals.transportCost, extraCostsTotal: totals.extraCostsTotal,
+      ...plFigures({ month, totals, wages, fixedCosts, zoho }),
       staffWagesTotal: wages.basicTotal,
       staffWagesRows: wages.monthRows.map((w) => ({ name: w.name, total: wageCost(w) })),
       extrasRows: wages.extrasRows, extrasTotal: wages.extrasTotal, weekendTotal: wages.weekendTotal,
       bonusPotTotal: wages.totalBonusPot,
-      fixedCostsTotal, fixedCostsRows: fixedCosts.map((f) => ({ name: f.name, amount: f.amount })),
-      netProfit,
     };
-  }, [month, months, staffWages, bonusRates, bookings, fixedCosts]);
+  }, [month, months, staffWages, bonusRates, bookings, fixedCosts, zoho]);
 
   const shown = snapshot ? snapshot.snapshot : live;
   const isFrozen = !!snapshot;
@@ -7404,7 +7457,7 @@ function ProfitAndLossSection({ months, bonusRates, staffWages, fixedCosts, book
           {isFrozen ? (
             <button className="wb-btn-ghost" onClick={doUnfreeze} style={{ color: "var(--red)" }} title="Delete the saved snapshot and go back to live figures"><Lock size={13} /> Unfreeze</button>
           ) : (
-            <button className="wb-btn" onClick={doFreeze} title="Save this month's figures permanently"><Lock size={13} /> Freeze month</button>
+            <button className="wb-btn" onClick={doFreeze} disabled={month >= ZOHO_FROM && !zoho} title="Save this month's figures permanently"><Lock size={13} /> Freeze month</button>
           )}
         </div>
       </div>
@@ -7427,14 +7480,28 @@ function ProfitAndLossSection({ months, bonusRates, staffWages, fixedCosts, book
         </div>
       )}
 
+      {!isFrozen && month >= ZOHO_FROM && (
+        <div style={{ fontSize: 12, marginBottom: 10, color: shown.fromZoho ? "var(--green)" : "var(--amber2)" }}>
+          {shown.fromZoho
+            ? `Costs read from Zoho Books at ${new Date(shown.zohoReadAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}. Zoho's sales for the month are £${(shown.zohoSales || 0).toFixed(2)} ex VAT, against £${(shown.revenue - shown.vat).toFixed(2)} for the jobs here.`
+            : !zoho ? "Reading costs from Zoho…"
+            : zoho.error ? `${zoho.error}. Showing Workshop Hub estimates.`
+            : "Zoho costs are not connected yet. Showing Workshop Hub estimates."}
+        </div>
+      )}
+
       {line("Revenue (quoted)", shown.revenue, { hint: "Only jobs already collected this month, at their quoted price — an in-progress month looks thin here until it closes. See the summary above for everything currently booked in." })}
       {line("VAT", shown.vat, { negative: true })}
-      {line("Parts cost", shown.partsCost, { negative: true })}
+      {line(shown.fromZoho ? "Parts & stock (Zoho)" : "Parts cost", shown.partsCost, { negative: true })}
       {line("Gross profit", shown.grossProfit, { bold: true, rule: true })}
-      {line("Transport cost", shown.transportCost, { negative: true })}
-      {line("Extra costs", shown.extraCostsTotal, { negative: true })}
+      {shown.fromZoho
+        ? (shown.zohoLines || []).map((a) => <React.Fragment key={a.name}>{line(`${a.name} (Zoho)`, Math.abs(a.total), { negative: a.total > 0 })}</React.Fragment>)
+        : <>
+            {line("Transport cost", shown.transportCost, { negative: true })}
+            {line("Extra costs", shown.extraCostsTotal, { negative: true })}
+          </>}
       {line(month >= PAY_COST_FROM ? "Staff wages (gross + employer NI & pension)" : "Staff wages (basic)", shown.staffWagesTotal, { negative: true })}
-      {line("Fixed costs", shown.fixedCostsTotal, { negative: true })}
+      {line(shown.fromZoho ? "Fixed costs not yet in Zoho (estimates)" : "Fixed costs", shown.fixedCostsTotal, { negative: true })}
       {line("Net profit", shown.netProfit, { bold: true, rule: true, color: shown.netProfit >= 0 ? "var(--green)" : "var(--red)" })}
 
       <div style={{ marginTop: 14, padding: "10px 12px", background: "var(--panel2)", borderRadius: 6 }}>
