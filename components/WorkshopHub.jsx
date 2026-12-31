@@ -88,6 +88,39 @@ const VEHICLE_MODELS = Object.keys(THERMOSTAT_MODEL_MAP);
 const PAYMENT_METHODS = ["Cash", "Debit Card", "Bank Transfer", "Payment Assist"];
 const uid = (p) => `${p}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 const todayISO = () => new Date().toISOString().slice(0, 10);
+
+// A website request stays in Booking Requests until office confirms it, so it
+// has to be tied to the day held for it in the diary: by id where "Offer
+// another date" made the hold, otherwise by the same reg booked since the
+// request came in.
+const REQUESTS_CHANGED = "booking-requests-changed";
+const holdIdFor = (req) => `bk_req_${req.id}`;
+const sameReg = (a, b) => {
+  const key = (v) => String(v || "").toUpperCase().replace(/\s+/g, "");
+  return key(a) !== "" && key(a) === key(b);
+};
+const isRequestFor = (req, b) => b.id === holdIdFor(req) || (sameReg(req.reg, b.reg) && Number(b.createdAt) >= Date.parse(req.created_at));
+const diaryBookingFor = (req, bookings) => {
+  const matches = bookings.filter((b) => !b.customerCancelled && isRequestFor(req, b));
+  return matches.find((b) => b.provisional) || matches[0] || null;
+};
+const markRequestConverted = (id) => fetch("/api/office/booking-requests", {
+  method: "PATCH",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ id, status: "converted" }),
+});
+// Called only once a booking has been confirmed and saved.
+const clearRequestFor = async (booking) => {
+  try {
+    const { requests = [] } = await (await fetch("/api/office/booking-requests")).json();
+    const exact = requests.filter((r) => holdIdFor(r) === booking.id);
+    for (const r of exact.length ? exact : requests.filter((r) => isRequestFor(r, booking))) await markRequestConverted(r.id);
+    window.dispatchEvent(new Event(REQUESTS_CHANGED));
+  } catch (e) {
+    // The booking is saved; the request just stays listed to be cleared by hand.
+    console.error("failed to clear the booking request", e);
+  }
+};
 // Forces a real reason before a stock correction or order change goes
 // through — an empty answer just re-prompts rather than being accepted as
 // blank, and cancelling out of the prompt aborts the whole action (so the
@@ -1166,9 +1199,9 @@ export default function WorkshopHub() {
     }).catch(() => {});
   };
 
-  const addBooking = (booking) => withSaveState(async () => {
+  const addBooking = (booking, { id } = {}) => withSaveState(async () => {
     const jt = jobTypes.find((j) => j.id === booking.jobTypeId);
-    const newBooking = { ...booking, id: uid("bk"), createdAt: Date.now() };
+    const newBooking = { ...booking, id: id || uid("bk"), createdAt: Date.now() };
     const extraIds = newBooking.extraJobTypeIds || [];
     const extraParts = newBooking.extraParts || [];
     const jobTypePrices = newBooking.jobTypePrices || [];
@@ -1220,6 +1253,7 @@ export default function WorkshopHub() {
         const holds = bookings.filter((x) => x.provisional && x.id !== newBooking.id && !x.completed && !x.customerCancelled
           && digits(x.phone) === ph && !(regKey(x.reg) && regKey(newBooking.reg) && regKey(x.reg) !== regKey(newBooking.reg)));
         for (const h of holds) await removeBooking(h.id);
+        if (holds.length) await clearRequestFor(newBooking);
       }
     }
 
@@ -1363,7 +1397,10 @@ export default function WorkshopHub() {
     // A provisional hold confirmed, or a booking moved to a different date, can
     // bring a job inside the two-week window — let the engine-parts supplier know.
     if (before && !before.customerCancelled) {
-      if (before.provisional && patch.provisional === false) notifyLec(id, "confirmed");
+      if (before.provisional && patch.provisional === false) {
+        notifyLec(id, "confirmed");
+        await clearRequestFor(before);
+      }
       else if ("date" in patch && patch.date && patch.date !== before.date && !before.provisional) notifyLec(id, "moved");
     }
 
@@ -2104,7 +2141,11 @@ function OfficeMode({
       .then((d) => setBookingRequests(d.requests || []))
       .catch(() => {});
   };
-  useEffect(() => { refreshBookingRequests(); }, []);
+  useEffect(() => {
+    refreshBookingRequests();
+    window.addEventListener(REQUESTS_CHANGED, refreshBookingRequests);
+    return () => window.removeEventListener(REQUESTS_CHANGED, refreshBookingRequests);
+  }, []);
 
   // Pull invoice totals back from Zoho (edits, nils, voids) on opening and
   // every 10 minutes; changed bookings arrive through the realtime feed.
@@ -2135,39 +2176,35 @@ function OfficeMode({
     });
   };
 
-  // "Offer another date": instead of declining the request and losing it, hold
-  // the offered day as a provisional booking (white on the calendar, counts
-  // toward the day) carrying the customer's details, then open the WhatsApp
-  // offer. The request moves out of the pending list because it's now on the
-  // calendar. If the job type can't be matched from the request, nothing is
-  // removed — the WhatsApp still opens and the request stays pending.
+  // "Offer another date": hold the offered day as a provisional booking (white
+  // on the calendar, counts toward the day) and open the WhatsApp offer. The
+  // request stays in Booking Requests until office confirms it, in case the
+  // customer comes back with a problem. Offering again moves the same hold.
   const offerRequestDate = (req, newDate) => {
     if (!newDate) return;
     const jt = jobTypes.find((j) => (req.requirements || []).some((r) => r.toLowerCase() === j.name.toLowerCase()));
     window.open(whatsappLink(req.phone, offerDateMessage(req, newDate)), "_blank");
+    const offerLine = `Offered ${fmtDate(newDate)} instead of ${req.date ? fmtDate(req.date) : "the date asked for"} — awaiting customer reply.`;
+    const held = diaryBookingFor(req, bookings);
+    if (held?.provisional) {
+      const kept = (held.symptoms || "").split("\n").filter((l) => l && !l.startsWith("Offered "));
+      updateBooking(held.id, { date: newDate, symptoms: [...kept, offerLine].join("\n") });
+      return;
+    }
     if (!jt) {
-      alert(`Couldn't match "${(req.requirements || []).join(", ") || "this request"}" to a job type, so no provisional hold was made and the request has been left in Booking Requests. Add the hold with the Provisional button on the Calendar.`);
+      alert(`Couldn't match "${(req.requirements || []).join(", ") || "this request"}" to a job type, so no provisional hold was made. Add the hold with the Provisional button on the Calendar.`);
       return;
     }
     const price = Number(jt.standardPrice) || 0;
     addBooking({
       business: req.business, reg: req.reg || "", vehicleModel: "", customerName: req.name || req.reg || "", phone: req.phone || "", email: req.email || "",
-      symptoms: [
-        req.is_non_runner ? "NON-RUNNER" : null,
-        req.symptoms || null,
-        `Offered ${fmtDate(newDate)} instead of ${req.date ? fmtDate(req.date) : "the date asked for"} — awaiting customer reply.`,
-      ].filter(Boolean).join("\n"),
+      symptoms: [req.is_non_runner ? "NON-RUNNER" : null, req.symptoms || null, offerLine].filter(Boolean).join("\n"),
       jobTypeId: jt.id, date: newDate, days: defaultDaysForJobType(jt, brands) || MIN_BOOKING_DAYS,
       jobValue: price, labourCost: 0, transportCost: 0,
       jobTypePrices: price > 0 ? [{ jobTypeId: jt.id, price }] : [],
       pickupRequired: false, pickupAddress: req.address || "", postcode: "", distanceMiles: null,
       provisional: true,
-    });
-    fetch("/api/office/booking-requests", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: req.id, status: "converted" }),
-    }).then(refreshBookingRequests);
+    }, { id: holdIdFor(req) });
   };
 
   const declineRequest = (id) => {
@@ -2393,7 +2430,15 @@ function OfficeMode({
           <BookingRequestsTab
             requests={bookingRequests} jobTypes={jobTypes} bookings={bookings} holidays={holidays}
             onAccept={(req) => setAcceptingRequest(req)}
-            onDecline={(req) => { if (confirm(`Decline the request from ${req.name} without offering another date?`)) declineRequest(req.id); }}
+            onDecline={(req) => {
+              const held = diaryBookingFor(req, bookings);
+              const hold = held?.provisional ? held : null;
+              if (!confirm(`Decline the request from ${req.name}?${hold ? ` The day held on ${fmtDate(hold.date)} will be taken out of the diary.` : ""}`)) return;
+              if (hold) removeBooking(hold.id);
+              declineRequest(req.id);
+            }}
+            onConfirmHold={(req, hold) => { if (confirm(`Customer confirmed? This books ${req.name} in on ${fmtDate(hold.date)} and clears the request.`)) updateBooking(hold.id, { provisional: false }); }}
+            onClearRequest={(req) => { if (confirm(`Clear the request from ${req.name}? The booking stays in the diary.`)) markRequestConverted(req.id).then(refreshBookingRequests); }}
             onDelete={deleteRequest}
             onOfferDate={offerRequestDate}
             onRefresh={refreshBookingRequests}
@@ -9438,7 +9483,7 @@ function HolidaysTab({ holidays, addHoliday, removeHoliday, setHolidayPaid, staf
 // office want to accept it". A request whose requirements mention a chain
 // job and lands within 2 days of another chain job's span gets a warning
 // badge, since that's the one case worth a closer look even within capacity.
-function BookingRequestsTab({ requests, jobTypes, bookings, holidays, onAccept, onDecline, onDelete, onOfferDate, onRefresh }) {
+function BookingRequestsTab({ requests, jobTypes, bookings, holidays, onAccept, onDecline, onDelete, onOfferDate, onConfirmHold, onClearRequest, onRefresh }) {
   // Which request has its "offer another date" panel open, and the date picked.
   const [offerId, setOfferId] = useState(null);
   const [offerDate, setOfferDate] = useState("");
@@ -9477,7 +9522,7 @@ function BookingRequestsTab({ requests, jobTypes, bookings, holidays, onAccept, 
         <button className="wb-btn-ghost" style={{ padding: "6px 10px", minHeight: "auto" }} onClick={onRefresh}>Refresh</button>
       </div>
       <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 14 }}>
-        Submitted through the public booking page — accept to add it to the diary as a real booking, or offer another date and we'll WhatsApp them.
+        Submitted through the public booking page — accept to add it to the diary as a real booking, or offer another date and we'll WhatsApp them. A request stays here until you confirm it.
       </div>
       {requests.length === 0 && (
         <div style={{ textAlign: "center", color: "var(--muted)", fontSize: 13, padding: "30px 0" }}>No pending requests.</div>
@@ -9487,6 +9532,7 @@ function BookingRequestsTab({ requests, jobTypes, bookings, holidays, onAccept, 
           const chainWarn = overlapsChainJob(req);
           const techsOff = techsOffFor(req);
           const warn = chainWarn || techsOff.length > 0;
+          const held = diaryBookingFor(req, bookings);
           return (
             <div key={req.id} className="wb-panel" style={{ padding: 12, ...(warn ? { borderColor: "var(--red)" } : {}) }}>
               {req.is_ingenium && (
@@ -9578,8 +9624,17 @@ function BookingRequestsTab({ requests, jobTypes, bookings, holidays, onAccept, 
                   {req.requirements.map((r) => <span key={r} className="wb-chip" style={{ marginTop: 0 }}>{r}</span>)}
                 </div>
               )}
-              <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-                <button className="wb-btn" style={{ padding: "8px 14px", minHeight: "auto" }} onClick={() => onAccept(req)}>Accept</button>
+              {held && (
+                <div style={{ marginTop: 10, padding: 8, borderRadius: 6, border: "1px solid var(--amber)", fontSize: 12, fontWeight: 700 }}>
+                  {held.provisional
+                    ? `Held in the diary on ${fmtDate(held.date)}: waiting for you to confirm`
+                    : `Already booked in the diary on ${fmtDate(held.date)}`}
+                </div>
+              )}
+              <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+                {!held && <button className="wb-btn" style={{ padding: "8px 14px", minHeight: "auto" }} onClick={() => onAccept(req)}>Accept</button>}
+                {held?.provisional && <button className="wb-btn" style={{ padding: "8px 14px", minHeight: "auto" }} onClick={() => onConfirmHold(req, held)}>Confirm {fmtDate(held.date)}</button>}
+                {held && !held.provisional && <button className="wb-btn" style={{ padding: "8px 14px", minHeight: "auto" }} onClick={() => onClearRequest(req)}>Clear request</button>}
                 <button className="wb-btn-ghost" style={{ padding: "8px 14px", minHeight: "auto" }} onClick={() => { setOfferId(offerId === req.id ? null : req.id); setOfferDate(""); }}>
                   <CalendarX size={13} /> Offer another date
                 </button>
@@ -9588,7 +9643,7 @@ function BookingRequestsTab({ requests, jobTypes, bookings, holidays, onAccept, 
                 </button>
               </div>
               {offerId === req.id && (() => {
-                const offerBusy = offerDate ? bookings.filter((b) => !b.customerCancelled && bookingDates(b).includes(offerDate)).length : 0;
+                const offerBusy = offerDate ? bookings.filter((b) => !b.customerCancelled && b.id !== held?.id && bookingDates(b).includes(offerDate)).length : 0;
                 const offerOff = offerDate ? techsOffFor(req, offerDate) : [];
                 return (
                   <div style={{ marginTop: 10, padding: 10, borderRadius: 6, background: "var(--panel2)", border: "1px solid var(--line)" }}>
