@@ -12,6 +12,7 @@ import {
 import { QuotesTab } from "./QuotesTab";
 import { ChainBeltTab } from "./ChainBeltTab";
 import WorkPackPrintout from "./WorkPackPrintout";
+import RefreshButton from "./RefreshButton";
 import { offerPrice } from "@/lib/offers";
 import {
   fetchAll, fetchParts, fetchJobTypes, fetchBookings, fetchJobCards, fetchJobApprovals, fetchSettings, fetchPriceHistory, fetchStockBatches, fetchBrands, fetchHolidays, fetchBonusRates, fetchStaffWages, fetchFixedCosts, fetchAuditLog, insertAuditLog,
@@ -1891,6 +1892,13 @@ export default function WorkshopHub() {
         /* Room under the last row so the bottom of every page (e.g. the last person's holiday box) can scroll clear of the Dock / window edge. */
         .wh-root { padding-bottom: 120px; }
         .wh-topbar { display:flex; align-items:center; justify-content:space-between; padding:14px 18px; border-bottom:1px solid var(--line); position:sticky; top:0; background:#16181a; z-index:20; }
+        /* Phones: the buttons drop to their own line instead of running off the side. */
+        @media (max-width: 560px) {
+          .wh-topbar { flex-wrap: wrap; gap: 10px; }
+          .wh-topbar-tools { width: 100%; flex-wrap: wrap; gap: 8px !important; }
+          .wh-topbar-tools > .wh-mono { order: 9; }
+          .wh-topbar .wh-modebtn { padding: 10px 11px; }
+        }
         .wh-title { font-weight:800; font-size:17px; display:flex; align-items:center; gap:8px; }
         .wh-modeswitch { display:flex; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
         .wh-modebtn { padding:10px 16px; font-size:13px; font-weight:700; background:var(--panel); color:var(--muted); cursor:pointer; display:flex; align-items:center; gap:6px; border:none; }
@@ -2011,12 +2019,13 @@ export default function WorkshopHub() {
 
       <div className="wh-topbar">
         <div className="wh-title"><Wrench size={20} color="var(--amber)" /> Workshop Hub</div>
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+        <div className="wh-topbar-tools" style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <div style={{ fontSize: 11, color: "var(--muted)" }} className="wh-mono">{saveState === "saving" ? "saving…" : saveState === "saved" ? "saved ✓" : " "}</div>
           <div className="wh-modeswitch">
             <button className={`wh-modebtn ${mode === "office" ? "active" : ""}`} onClick={() => setMode("office")}><Building2 size={14} /> Office</button>
             <button className={`wh-modebtn ${mode === "workshop" ? "active" : ""}`} onClick={() => setMode("workshop")}><LayoutGrid size={14} /> Workshop</button>
           </div>
+          <RefreshButton mode={mode} setMode={setMode} saving={saveState === "saving"} />
           <button className="wb-btn-ghost" style={{ padding: "8px 10px", minHeight: "auto" }} onClick={logout} title="Log out"><LogOut size={14} /></button>
         </div>
       </div>
